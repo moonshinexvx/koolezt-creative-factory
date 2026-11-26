@@ -447,7 +447,7 @@ export type VideoPlanInput = Readonly<{
   requestedCount: 3 | 6 | 12; targetDurationMs: number; style: VideoPlanStyle;
   /** Present when writing scripts: the brief and the angles the owner kept. */
   brief?: CreativeBrief;
-  product: Readonly<{ name: string; description: string; facts: readonly string[]; lookRules?: unknown }>;
+  product: Readonly<{ name: string; description: string; facts: readonly string[]; lookRules?: unknown; /** The owner's "Focus for new ads": what every idea must sell. */ focus?: string }>;
   photos: readonly Readonly<{ index: number; label: string; mimeType: string; bytesBase64: string }>[];
   /** Absent when there is no winner. madeForOtherProduct names the winner's own product when the videos are for a different one. */
   winner?: Readonly<{ name: string; madeForOtherProduct?: string; report?: unknown; dna?: unknown; measurements?: unknown; metaResults?: unknown }>;

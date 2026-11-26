@@ -409,7 +409,7 @@ describe("winner to videos", () => {
       await setup.dnaService.requestAnalysis(setup.reference.id, crypto.randomUUID());
       await setup.drain();
       const otherPhoto = await setup.storage.put("products/other/photo.jpg", { bytes: new Uint8Array(await readFile(join(setup.root, "photo.jpg"))), mimeType: "image/jpeg", extension: "jpg", metadata: {} });
-      const other = { ...setup.product, id: crypto.randomUUID(), slug: "colorful-dog-sign", name: "Colorful Dog Address Sign", assets: [{ id: otherPhoto.id, kind: "IMAGE" as const, label: "Colorful", storageKey: otherPhoto.storageKey, mimeType: "image/jpeg" }] };
+      const other = { ...setup.product, id: crypto.randomUUID(), slug: "colorful-dog-sign", name: "Colorful Dog Address Sign", creativeNotes: "The LED backlight and the white back plate", assets: [{ id: otherPhoto.id, kind: "IMAGE" as const, label: "Colorful", storageKey: otherPhoto.storageKey, mimeType: "image/jpeg" }] };
       await setup.repository.saveProduct(other);
       const briefSpy = vi.spyOn(setup.provider, "writeCreativeBrief");
 
@@ -417,7 +417,7 @@ describe("winner to videos", () => {
       const borrowed = await setup.service.requestPlans({ referenceId: setup.reference.id, productId: other.id, count: 3, durationSeconds: 15, actor: "owner" });
       expect(borrowed).toMatchObject({ creativeReferenceId: setup.reference.id, productId: other.id });
       await setup.drain();
-      expect(briefSpy.mock.calls[0]![0]).toMatchObject({ product: { name: "Colorful Dog Address Sign" }, winner: { name: "Ad1", madeForOtherProduct: setup.product.name } });
+      expect(briefSpy.mock.calls[0]![0]).toMatchObject({ product: { name: "Colorful Dog Address Sign", focus: "The LED backlight and the white back plate" }, winner: { name: "Ad1", madeForOtherProduct: setup.product.name } });
       const borrowedVideos = await setup.videos.listVideos(borrowed.id);
       expect(borrowedVideos.every((video) => video.plan.scenes.every((scene) => scene.photoAssetId === otherPhoto.id))).toBe(true);
 

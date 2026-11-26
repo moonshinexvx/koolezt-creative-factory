@@ -2,8 +2,8 @@ import { useRef, useState, type ReactNode } from "react";
 import { api } from "./api.js";
 import { MakeVideos } from "./make-videos.js";
 
-type Draft = { name: string; description: string; facts: string; defaultCta: string; neverChange: string; customersCanChange: string };
-const emptyDraft: Draft = { name: "", description: "", facts: "", defaultCta: "Shop now", neverChange: "", customersCanChange: "" };
+type Draft = { name: string; description: string; facts: string; defaultCta: string; neverChange: string; customersCanChange: string; focus: string };
+const emptyDraft: Draft = { name: "", description: "", facts: "", defaultCta: "Shop now", neverChange: "", customersCanChange: "", focus: "" };
 const lines = (value: string) => [...new Set(value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))];
 const slugify = (value: string) => value.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "product";
 
@@ -11,7 +11,8 @@ function draftFrom(product: any): Draft {
   const rules = product.personalizationVisualAuthority;
   return {
     name: product.name, description: product.description, facts: product.claims.map((claim: any) => claim.text).join("\n"), defaultCta: product.defaultCta,
-    neverChange: (rules?.immutableStructure ?? []).join("\n"), customersCanChange: (rules?.authorizedPersonalizationFields ?? []).join("\n")
+    neverChange: (rules?.immutableStructure ?? []).join("\n"), customersCanChange: (rules?.authorizedPersonalizationFields ?? []).join("\n"),
+    focus: product.creativeNotes ?? ""
   };
 }
 
@@ -23,7 +24,7 @@ function productBody(draft: Draft, existing?: any, assets?: readonly any[]) {
   return {
     name: draft.name.trim(), slug: existing?.slug ?? `${slugify(draft.name)}-${Date.now().toString(36)}`, description: draft.description.trim(),
     claims: lines(draft.facts).map((text) => ({ kind: previousKind.get(text) ?? "FEATURE", text })), defaultCta: draft.defaultCta.trim() || "Shop now",
-    ...(existing?.creativeNotes ? { creativeNotes: existing.creativeNotes } : {}),
+    ...(draft.focus.trim() ? { creativeNotes: draft.focus.trim() } : {}),
     ...(neverChange.length && customersCanChange.length ? { personalizationVisualAuthority: { status: "OPERATOR_CONFIRMED", immutableStructure: neverChange, authorizedPersonalizationFields: customersCanChange, ...(existing?.personalizationVisualAuthority?.authorizedProductConfigurations ? { authorizedProductConfigurations: existing.personalizationVisualAuthority.authorizedProductConfigurations } : {}) } } : {}),
     assets: (assets ?? existing?.assets ?? []).map((asset: any) => ({ id: asset.id, kind: asset.kind, label: asset.label, storageKey: asset.storageKey, mimeType: asset.mimeType }))
   };
@@ -92,6 +93,7 @@ export function ProductsPage({ sidebar, products, onChanged }: Readonly<{ sideba
       {field("name", "Product name")}
       {field("description", "Description", 4)}
       {field("facts", "Facts the ads may say (one per line)", 6, "Only real, checkable facts. Process notes (like shipping steps) don't belong here.")}
+      {field("focus", "Focus for new ads (optional)", 2, "What every new brief and script must sell, e.g. The LED backlight glowing at night and the white back plate")}
       {field("defaultCta", "Default call to action")}
       <h4>Product look rules (optional)</h4>
       <div className="form-grid two">{field("neverChange", "Never change (one per line)", 4, "e.g. Vertical sign shape, house number in the middle")}{field("customersCanChange", "Customers can change (one per line)", 4, "e.g. Pet design, house number, street name")}</div>

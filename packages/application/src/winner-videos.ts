@@ -259,7 +259,7 @@ export class WinnerVideoService {
       photoIds: photos.map((photo) => photo.id),
       input: {
         requestedCount: batch.requestedCount, targetDurationMs: batch.targetDurationMs, style: batchStyle(batch),
-        product: { name: product.name, description: product.description, facts: product.claims.map((claim) => claim.text), ...(product.personalizationVisualAuthority ? { lookRules: product.personalizationVisualAuthority } : {}) },
+        product: { name: product.name, description: product.description, facts: product.claims.map((claim) => claim.text), ...(product.personalizationVisualAuthority ? { lookRules: product.personalizationVisualAuthority } : {}), ...(product.creativeNotes?.trim() ? { focus: product.creativeNotes.trim() } : {}) },
         photos: photoPayload,
         ...(winner ? { winner } : {})
       }

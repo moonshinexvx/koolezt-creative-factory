@@ -109,6 +109,8 @@ export const WINNER_REPORT_INSTRUCTIONS = " Also return winnerReport, a plain-la
  */
 type PlanStyle = "PHOTO_MOTION" | "STOP_MOTION";
 const DIRECTOR_ROLE = "You are the creative director of a direct-response performance agency that makes scroll-stopping short-form video ads (Meta Reels, TikTok) for small e-commerce brands selling personalized products. You think like a strategist first and a copywriter second: every idea starts from a real buyer insight, and every ad earns attention in the first second.";
+/** The owner's focus for this product (product.focus) outranks every default spread of ideas. */
+const FOCUS_RULE = "When product.focus is present it is the owner's instruction for what these ads must sell: build every idea around it, name and show those features in every ad, and drop ideas that ignore it. It never adds claims beyond the product facts.";
 const TRUTH_RULES = "Use only product claims found in the product facts. Prices, discounts, offers, materials, shipping or claims seen in the historical winner are history, not current truth, unless the product facts state them. Never invent reviews, ratings, customer names, numbers or awards.";
 /** Where the ideas start: a winner for this product, a winner for a different product (style only), or no winner. */
 export type WinnerSource = "SAME_PRODUCT" | "OTHER_PRODUCT" | "NONE";
@@ -133,7 +135,8 @@ ${WINNER_NOTE[source]}
 - angles: ${Math.min(6, Math.max(4, count))} clearly different creative angles. Spread them across emotional, practical, gifting, identity/pride, humour or surprise, and proof. ${source === "NONE" ? "One angle should be a proven, safe choice for this kind of product; the rest can be bolder" : "One angle should stay close to what made the winner work; the rest must be genuinely new"}. Each has a short id (a1, a2, ...), a name of at most 6 words, the insight it is built on, and whyItCouldWork tied to ${source === "NONE" ? "the buyer insight and what the photos show" : "evidence from the winner or its results"}.
 - hooks: 10 to 12 opening lines for the first 2 seconds, each with a type from QUESTION, POV, STOP_SCROLLING, BEFORE_AFTER, BOLD_CLAIM, CURIOSITY, EMOTIONAL, SOCIAL_PROOF; use at least 6 different types. Each line is at most 9 words and would make a dog or cat owner stop scrolling.
 - directorNotes: 2 or 3 sentences on ${source === "NONE" ? "what makes this product stand out" : "what to keep from the winner"}, what to avoid, and the creative bar for this round.
-${style === "STOP_MOTION" ? STOP_MOTION_NOTE + "\n" : ""}${TRUTH_RULES}
+${style === "STOP_MOTION" ? STOP_MOTION_NOTE + "\n" : ""}${FOCUS_RULE}
+${TRUTH_RULES}
 Respond with exactly one JSON object and nothing else: {"audience": string, "buyerInsights": string[], "angles": [{"id": string, "name": string, "insight": string, "whyItCouldWork": string}], "hooks": [{"type": string, "text": string}], "directorNotes": string}`;
 
 const AD_COPY_RULES = `Meta ad copy that runs with the video and continues its angle and hook (the video carries the story; the copy makes people tap):
@@ -147,6 +150,7 @@ const AD_COPY_SHAPE = `{"primaryTexts": [string, string, string], "headlines": [
 export const AD_COPY_INSTRUCTIONS = (source: WinnerSource = "SAME_PRODUCT") => `${DIRECTOR_ROLE}
 The input holds the product, its facts, ${source === "NONE" ? "" : source === "OTHER_PRODUCT" ? "the analysis of a winning ad for a different product (style only) " : "the winning ad's analysis "}and one finished video script (its angle, format, hook, voiceover and scenes). Write the ${"Meta"} ad copy for that video.
 ${AD_COPY_RULES}
+${FOCUS_RULE}
 ${TRUTH_RULES}
 Respond with exactly one JSON object and nothing else: ${AD_COPY_SHAPE}`;
 
@@ -169,7 +173,8 @@ Creative rules:
 - videoPrompt: one sentence for a later image-to-video step (5 seconds): one camera move and gentle motion in the surroundings only.
 - keepsFromWinner and changes are one plain sentence each for a business owner who is not a marketer${source === "NONE" ? ": keepsFromWinner names the proven ad pattern the script builds on, changes says what is fresh about it" : ""}.
 - adCopy: ${AD_COPY_RULES}
-${style === "STOP_MOTION" ? STOP_MOTION_NOTE + " Use CUT transitions.\n" : ""}${TRUTH_RULES}
+${style === "STOP_MOTION" ? STOP_MOTION_NOTE + " Use CUT transitions.\n" : ""}${FOCUS_RULE}
+${TRUTH_RULES}
 Respond with exactly one JSON object and nothing else: ${SCRIPT_SHAPE}`;
 
 export const VIDEO_REVIEW_INSTRUCTIONS = (seconds: number) => `${DIRECTOR_ROLE}
@@ -180,6 +185,7 @@ For each script, check honestly and independently (scripts differ, so their chec
 - shots: do the shots vary (different shot types and settings, and a different product photo in every scene while there are enough photos) and fit the voice lines? STRONG, OK or WEAK. Fix a script that reuses one photo or builds its story around one mockup's pets.
 - callToAction: is the ending clear and specific? STRONG, OK or WEAK.
 - claims: VERIFIED if every claim is in the product facts; if not, remove or reword those claims and mark FIXED.
+When product.focus is present, a script that does not clearly name and show those features is WEAK on story: rewrite it around them.
 Rewrite anything WEAK until it is at least OK, then report the checks after your rewrite. Count each voiceover's words: more than ${Math.round(seconds * 2)} words will not fit ${seconds} seconds, so shorten it (keep the call to action) and its voiceLines to match. Keep each script's angle and format, keep the set varied (no two scripts with the same format or hookType), keep ${seconds} seconds in total per script, and keep every field.
 Add "review": {"checks": {"hook": string, "story": string, "shots": string, "callToAction": string, "claims": string}, "changed": string (one plain sentence on what you rewrote, or "Nothing" if you changed nothing), "watchOut": string (the single biggest remaining risk of this ad, in one plain sentence)} to every script.
 Respond with exactly one JSON object and nothing else, with all scripts in the same order: ${SCRIPT_SHAPE.replace('"scenes": [', '"review": {"checks": {"hook": string, "story": string, "shots": string, "callToAction": string, "claims": string}, "changed": string, "watchOut": string}, "scenes": [')}`;
