@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { api } from "./api.js";
+import { SendToPublisher } from "./publisher.js";
 
 /** Every video made from any winner, newest first. */
 export function VideosPage({ sidebar, products }: Readonly<{ sidebar: ReactNode; products: readonly any[] }>) {
@@ -29,6 +30,7 @@ export function VideosPage({ sidebar, products }: Readonly<{ sidebar: ReactNode;
         <p className="muted small">{batch.creativeReferenceId ? `From winner "${winnerName.get(batch.creativeReferenceId) ?? "Unknown"}"` : "From the product"} · {productName.get(batch.productId) ?? "Unknown product"} · {Math.round((video.durationMs ?? 0) / 1000)}s</p>
         <p className="small">{video.plan.changes}</p>
         <a className="button primary" href={`/api/videos/${video.id}/download`}>Download MP4</a>
+        <SendToPublisher video={video} />
       </article>)}</div>}
   </div></section></main>;
 }

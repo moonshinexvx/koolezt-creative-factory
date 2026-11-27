@@ -1144,7 +1144,7 @@ export interface DurableMediaStore extends StorageProvider {
   }>): Promise<DurableUploadTarget>;
   getUploadTarget(assetId: string): Promise<DurableUploadTarget>;
   completeUpload(assetId: string): Promise<GeneratedAsset>;
-  getDownloadReference(assetId: string, options?: Readonly<{ downloadFilename?: string }>): Promise<ExternalMediaReference>;
+  getDownloadReference(assetId: string, options?: Readonly<{ downloadFilename?: string; ttlSeconds?: number }>): Promise<ExternalMediaReference>;
   rejectUpload(assetId: string, safeReason: string): Promise<void>;
   deleteAsset(assetId: string): Promise<void>;
 }

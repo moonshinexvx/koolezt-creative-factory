@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "./api.js";
+import { SendToPublisher } from "./publisher.js";
 
 const motionLabel: Record<string, string> = { ZOOM_IN: "slow zoom in", ZOOM_OUT: "slow zoom out", PAN_LEFT: "pan left", PAN_RIGHT: "pan right" };
 const statusLabel: Record<string, string> = { PLANNED: "Plan", QUEUED: "Waiting to be made", RENDERING: "Making video…", READY: "Video ready", FAILED: "Failed" };
@@ -299,7 +300,7 @@ function PlanCard({ video, selected, working, onToggle, onEdit, onSceneImages, o
       {plan.review.changed && plan.review.changed !== "Nothing" && <small><b>Critic changed:</b> {plan.review.changed}</small>}
       {plan.review.watchOut && <small><b>Watch out:</b> {plan.review.watchOut}</small>}
     </div>}
-    {video.status === "READY" && video.outputAssetId && <div className="plan-video"><video controls preload="metadata" src={`/api/assets/${video.outputAssetId}`} /><a className="button primary" href={`/api/videos/${video.id}/download`}>Download MP4</a></div>}
+    {video.status === "READY" && video.outputAssetId && <div className="plan-video"><video controls preload="metadata" src={`/api/assets/${video.outputAssetId}`} /><a className="button primary" href={`/api/videos/${video.id}/download`}>Download MP4</a><SendToPublisher video={video} /></div>}
     {video.status === "PLANNED" && video.outputAssetId && <div className="plan-video"><small className="muted">Video from before your edits (make it again to update):</small><video controls preload="metadata" src={`/api/assets/${video.outputAssetId}`} /></div>}
     {video.status === "FAILED" && video.failureMessage && <p className="error small">{video.failureMessage}</p>}
     <dl>

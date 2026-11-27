@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { PublisherClient } from "./publisher.js";
 import { CompositionProviderRegistry, CreativeDnaService, CreativeFactoryService, CreativeStrategyService, isMetaVideoUrl, MetaWinnerService, StoreProductImporter, VideoProviderRegistry, WinnerJobRunner, WinnerVideoService } from "@koolezt/application";
 import { DomainError } from "@koolezt/domain";
 import { DesktopCompositionProvider, PostgresCreativeDnaStore, PostgresWinnerJobStore, PostgresWinnerVideoStore, PostgresCreativeStrategyStore, PostgresDesktopRenderJobStore, PostgresDurableMediaAssetCatalog, PostgresExternalMediaStagingStore, PostgresFactoryRepository, PostgresMediaAssetCatalog, PostgresRenderWorkerIdentityStore, PostgresProjectArchiveStore, PostgresVariantCreativePackageStore, PostgresVariantFactoryStore, createPostgresPool } from "@koolezt/infrastructure";
@@ -176,7 +177,10 @@ export function createRuntime(env = process.env) {
   const winnerJobRunner = new WinnerJobRunner({ jobs: winnerJobs, handlers: { ANALYZE_WINNER: (job) => creativeDnaService.runJob(job), WRITE_CREATIVE_BRIEF: (job) => winnerVideos.writeBrief(job), WRITE_VIDEO_PLANS: (job) => winnerVideos.writePlans(job), RENDER_VIDEO: (job) => winnerVideos.renderVideo(job), GENERATE_SCENE_IMAGES: (job) => winnerVideos.generateSceneImages(job) } });
   // Product import reads only the owner's own store (public Shopify product data); other hosts are refused.
   const storeImporter = new StoreProductImporter({ catalog: service, storage, allowedHosts: (env.PRODUCT_IMPORT_HOSTS ?? "www.koolezt.com,koolezt.com").split(",").map((host) => host.trim()).filter(Boolean) });
+  // Koolezt Publisher on this server; without its intake key the Send to Publisher button explains what is missing.
+  const publisher = env.PUBLISHER_INTAKE_KEY ? new PublisherClient({ url: env.PUBLISHER_URL ?? "http://127.0.0.1:3300", key: env.PUBLISHER_INTAKE_KEY }) : undefined;
   return {
+    publisher,
     storeImporter,
     metaWinners,
     winnerJobs,

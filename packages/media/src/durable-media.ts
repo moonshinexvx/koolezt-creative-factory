@@ -231,9 +231,9 @@ export class S3DurableMediaStore implements DurableMediaStore {
     await this.catalog.markFailed(assetId, safeReason);
   }
 
-  async getDownloadReference(assetId: string, options?: Readonly<{ downloadFilename?: string }>): Promise<ExternalMediaReference> {
+  async getDownloadReference(assetId: string, options?: Readonly<{ downloadFilename?: string; ttlSeconds?: number }>): Promise<ExternalMediaReference> {
     const asset = await this.getAsset(assetId);
-    const ttl = this.config.ttlSeconds ?? 900;
+    const ttl = options?.ttlSeconds ?? this.config.ttlSeconds ?? 900;
     const downloadFilename = options?.downloadFilename?.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 180);
     return {
       url: await getSignedUrl(this.client, new GetObjectCommand({ Bucket: this.config.bucket, Key: safeKey(asset.storageKey), ...(downloadFilename ? { ResponseContentType: "video/mp4", ResponseContentDisposition: `attachment; filename="${downloadFilename}"` } : {}) }), { expiresIn: ttl }),
@@ -277,7 +277,7 @@ export class HybridDurableMediaStore implements DurableMediaStore {
   getUploadTarget(assetId: string): Promise<DurableUploadTarget> { return this.s3.getUploadTarget(assetId); }
   completeUpload(assetId: string): Promise<GeneratedAsset> { return this.s3.completeUpload(assetId); }
   rejectUpload(assetId: string, safeReason: string): Promise<void> { return this.s3.rejectUpload(assetId, safeReason); }
-  async getDownloadReference(assetId: string, options?: Readonly<{ downloadFilename?: string }>): Promise<ExternalMediaReference> {
+  async getDownloadReference(assetId: string, options?: Readonly<{ downloadFilename?: string; ttlSeconds?: number }>): Promise<ExternalMediaReference> {
     const asset = await this.getAsset(assetId);
     if (asset.storageProvider !== "s3") throw new DomainError("DIRECT_DOWNLOAD_UNAVAILABLE", "Legacy local media uses the authenticated proxy endpoint.");
     return this.s3.getDownloadReference(assetId, options);
