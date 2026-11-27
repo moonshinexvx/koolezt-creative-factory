@@ -2,14 +2,15 @@ import { useState } from "react";
 import { api } from "./api.js";
 
 /**
- * Sends a finished video to Koolezt Publisher with the Pages to post to and the caption. Publisher holds it for
- * approval, then posts it at its daily time (and makes the paused draft ad when that is set up there).
+ * Sends a finished video to Koolezt Publisher as an ad post: never shown on the Page, it runs as the chosen Facebook
+ * Page (and Instagram account) once approved in Publisher, ready for Ads Manager's "Use existing post".
  */
 export function SendToPublisher({ video }: Readonly<{ video: any }>) {
   const copy = video.plan?.adCopy;
   const [open, setOpen] = useState(false);
   const [accounts, setAccounts] = useState<any[]>();
-  const [chosen, setChosen] = useState<string[]>([]);
+  const [pageId, setPageId] = useState("");
+  const [instagramId, setInstagramId] = useState("");
   const [caption, setCaption] = useState<string>(copy?.primaryTexts?.[0] ?? "");
   const [headline, setHeadline] = useState<string>(copy?.headlines?.[0] ?? "");
   const [linkUrl, setLinkUrl] = useState("");
@@ -24,8 +25,8 @@ export function SendToPublisher({ video }: Readonly<{ video: any }>) {
   const send = async () => {
     setWorking(true); setError("");
     try {
-      await api(`/api/videos/${video.id}/send-to-publisher`, "POST", { accountIds: chosen, caption, ...(headline.trim() ? { headline } : {}), ...(linkUrl.trim() ? { linkUrl: linkUrl.trim() } : {}) });
-      setSent("Sent. Approve it in Publisher → Posts → Needs approval; it then posts at Publisher's daily time.");
+      await api(`/api/videos/${video.id}/send-to-publisher`, "POST", { accountIds: [pageId, ...(instagramId ? [instagramId] : [])], caption, ...(headline.trim() ? { headline } : {}), ...(linkUrl.trim() ? { linkUrl: linkUrl.trim() } : {}) });
+      setSent("Sent. Approve it in Publisher → Posts → Needs approval to make the ad post; it is never shown on the Page.");
       setOpen(false);
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not send to Publisher."); } finally { setWorking(false); }
   };
@@ -34,18 +35,19 @@ export function SendToPublisher({ video }: Readonly<{ video: any }>) {
     {sent && <p className="notice small" role="status">{sent}</p>}
   </>;
   return <div className="card publisher-send">
-    <h4>Send to Publisher</h4>
+    <h4>Send to Publisher as an ad post</h4>
+    <p className="muted small">Ad posts are never shown on the Page. After approval in Publisher, use it in Ads Manager with "Use existing post".</p>
     {!accounts && !error && <p className="muted small">Loading Pages…</p>}
-    {accounts && (accounts.length ? <fieldset><legend>Post to</legend>{accounts.map((account) => <label key={account.id} className="check">
-      <input type="checkbox" checked={chosen.includes(account.id)} onChange={(event) => setChosen(event.target.checked ? [...chosen, account.id] : chosen.filter((id) => id !== account.id))} />
-      {account.platform === "INSTAGRAM" ? "Instagram" : "Facebook"} · {account.name}</label>)}</fieldset>
-      : <p className="muted small">No Pages are turned on in Publisher's Accounts.</p>)}
+    {accounts && (accounts.some((account) => account.platform === "FACEBOOK_PAGE") ? <>
+      <label>Ad post as Facebook Page<select value={pageId} onChange={(event) => setPageId(event.target.value)}><option value="">Choose a Page</option>{accounts.filter((account) => account.platform === "FACEBOOK_PAGE").map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label>
+      <label>Instagram account (optional)<select value={instagramId} onChange={(event) => setInstagramId(event.target.value)}><option value="">None</option>{accounts.filter((account) => account.platform === "INSTAGRAM").map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label>
+    </> : <p className="muted small">No Facebook Page is turned on in Publisher's Accounts.</p>)}
     {copy?.primaryTexts?.length > 1 && <p className="small">Caption from the ad copy: {copy.primaryTexts.map((text: string, index: number) => <button key={index} type="button" className="link-button" onClick={() => setCaption(text)}>version {index + 1}</button>)}</p>}
     <label>Caption <small className="muted">{caption.length}/2200</small><textarea rows={5} maxLength={2200} value={caption} onChange={(event) => setCaption(event.target.value)} /></label>
-    <label>Ad headline (for the draft ad)<input value={headline} maxLength={255} onChange={(event) => setHeadline(event.target.value)} /></label>
-    <label>Product link (for the draft ad; empty uses Publisher's default)<input type="url" value={linkUrl} placeholder="https://www.koolezt.com/products/…" onChange={(event) => setLinkUrl(event.target.value)} /></label>
+    <label>Ad headline<input value={headline} maxLength={255} onChange={(event) => setHeadline(event.target.value)} /></label>
+    <label>Product link (empty uses Publisher's default)<input type="url" value={linkUrl} placeholder="https://www.koolezt.com/products/…" onChange={(event) => setLinkUrl(event.target.value)} /></label>
     <div className="winner-actions">
-      <button className="primary" type="button" disabled={working || !chosen.length || !caption.trim()} onClick={() => void send()}>{working ? "Sending…" : `Send to ${chosen.length || "no"} Page${chosen.length === 1 ? "" : "s"}`}</button>
+      <button className="primary" type="button" disabled={working || !pageId || !caption.trim()} onClick={() => void send()}>{working ? "Sending…" : "Send as ad post"}</button>
       <button type="button" disabled={working} onClick={() => setOpen(false)}>Close</button>
     </div>
     {error && <p className="error small" role="alert">{error}</p>}

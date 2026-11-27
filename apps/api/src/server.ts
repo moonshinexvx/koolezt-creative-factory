@@ -170,11 +170,11 @@ export function buildServer(runtime: Runtime = createRuntime()) {
     return result;
   });
   app.post("/api/videos/:id/scene-images",async(request,reply)=>{const input=body(z.object({scenes:z.array(z.number().int().min(0).max(7)).max(8).optional()}),request.body??{});return reply.code(202).send(await runtime.winnerVideos.requestSceneImages((request.params as{id:string}).id,input.scenes));});
-  // Koolezt Publisher: the Pages it may post to, and sending a finished video there (it waits for approval in Publisher).
+  // Koolezt Publisher: the Pages it may use, and sending a finished video there as an ad post (approved in Publisher).
   const publisher = () => { if (!runtime.publisher) throw new DomainError("PUBLISHER_NOT_CONFIGURED", "Publisher is not connected yet: add PUBLISHER_INTAKE_KEY to the server settings."); return runtime.publisher; };
   app.get("/api/publisher/accounts", async () => publisher().accounts());
   app.post("/api/videos/:id/send-to-publisher", async (request) => {
-    const input = body(z.object({ accountIds: z.array(z.string().uuid()).min(1).max(20), caption: z.string().trim().min(1).max(2200), headline: z.string().trim().max(255).optional(), linkUrl: z.string().trim().url().max(2000).refine((value) => value.startsWith("https://"), "Use an https link.").optional() }), request.body);
+    const input = body(z.object({ accountIds: z.array(z.string().uuid()).min(1).max(2), caption: z.string().trim().min(1).max(2200), headline: z.string().trim().max(255).optional(), linkUrl: z.string().trim().url().max(2000).refine((value) => value.startsWith("https://"), "Use an https link.").optional() }), request.body);
     const video = await runtime.winnerVideoStore.getVideo((request.params as { id: string }).id);
     if (video.status !== "READY" || !video.outputAssetId) throw new DomainError("VIDEO_NOT_READY", "This video is not ready yet.");
     const asset = await runtime.storage.getAsset(video.outputAssetId);
