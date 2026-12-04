@@ -143,3 +143,14 @@ describe("Claude schema translation", () => {
     expect(schemaViolation({ items: ["ok"], extra: 1 }, schema)).toContain("not allowed");
   });
 });
+
+describe("Meta ad rules in the creative instructions", () => {
+  it("forbids made-up customer testimonials in briefs, scripts, ad copy and the review", async () => {
+    const contract = await import("../packages/providers/src/creative-contract.js");
+    for (const text of [contract.CREATIVE_BRIEF_INSTRUCTIONS(6, "PHOTO_MOTION"), contract.VIDEO_SCRIPT_INSTRUCTIONS(6, 15, "PHOTO_MOTION"), contract.AD_COPY_INSTRUCTIONS()]) {
+      expect(text).toContain("Never present a voice, caption or person as a real customer");
+    }
+    expect(contract.VIDEO_SCRIPT_INSTRUCTIONS(6, 15, "PHOTO_MOTION")).toContain("never as a real buyer");
+    expect(contract.VIDEO_REVIEW_INSTRUCTIONS(15)).toContain("presents someone as a real customer");
+  });
+});
