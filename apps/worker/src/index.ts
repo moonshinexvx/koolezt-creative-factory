@@ -56,6 +56,36 @@ metaFirstRun.unref();
 const metaTimer = setInterval(() => void refreshMetaWinners(), Number(process.env.META_REFRESH_INTERVAL_MS ?? "86400000"));
 metaTimer.unref();
 
+// Ad Research: the sheet is read every few hours (free); new ads get a picture and then Claude's notes, one at a time.
+// Notes cut off by a restart are marked failed, not repeated, because each one is a paid call.
+let researchRunning = false;
+const runAdResearch = async (withSync: boolean) => {
+  if (researchRunning) return;
+  researchRunning = true;
+  try {
+    if (withSync && runtime.adResearch.status().sheet) {
+      const result = await runtime.adResearch.sync();
+      if (result.added || result.updated) console.info("ad research sheet synced", result);
+    }
+    while (await runtime.adResearch.findImages()) { /* a few pictures per pass */ }
+    while (!stopping && await runtime.adResearch.analyzeNext()) { /* one ad at a time */ }
+  } catch (error) {
+    console.error("ad research failed", { errorName: error instanceof Error ? error.name : "UnknownError", message: error instanceof Error ? error.message.slice(0, 300) : "" });
+  } finally {
+    researchRunning = false;
+  }
+};
+const researchStart = runtime.adResearch.failInterrupted()
+  .then((count) => { if (count) console.log("ad research notes stopped by a restart", { count }); })
+  .catch(() => undefined);
+const researchFirstRun = setTimeout(() => void researchStart.then(() => runAdResearch(true)), 60_000);
+researchFirstRun.unref();
+const researchSyncTimer = setInterval(() => void runAdResearch(true), Number(process.env.AD_RESEARCH_SYNC_MS ?? String(6 * 3_600_000)));
+researchSyncTimer.unref();
+// "Check the sheet now" and "Analyze again" in the app only queue work; this picks it up quickly.
+const researchQueueTimer = setInterval(() => void researchStart.then(() => runAdResearch(false)), Number(process.env.AD_RESEARCH_POLL_MS ?? "20000"));
+researchQueueTimer.unref();
+
 let stopping = false;
 const shutdown = async () => {
   if (stopping) return;
@@ -64,8 +94,11 @@ const shutdown = async () => {
   clearInterval(cleanupTimer);
   clearTimeout(metaFirstRun);
   clearInterval(metaTimer);
+  clearTimeout(researchFirstRun);
+  clearInterval(researchSyncTimer);
+  clearInterval(researchQueueTimer);
   // Let a running job finish its current step before closing the database pool.
-  while (jobLoopRunning) await new Promise((resolve) => setTimeout(resolve, 250));
+  while (jobLoopRunning || researchRunning) await new Promise((resolve) => setTimeout(resolve, 250));
   await runtime.pool.end();
 };
 process.once("SIGTERM", () => void shutdown());

@@ -185,6 +185,19 @@ export function buildServer(runtime: Runtime = createRuntime()) {
     request.log.info({ videoId: video.id, publisherPostId: sent.id, accounts: input.accountIds.length }, "video sent to Publisher");
     return sent;
   });
+  // Ad Research: winning US ads from Muse's weekly sheet, with Claude's notes for our products.
+  app.get("/api/ad-research", async () => ({ ...runtime.adResearch.status(), ads: await runtime.adResearch.list() }));
+  app.post("/api/ad-research/sync", async () => runtime.adResearch.sync());
+  app.post("/api/ad-research/:id/analyze", async (request) => runtime.adResearch.analyzeAgain((request.params as { id: string }).id));
+  // Puts the ad's idea into the product's "Focus for new ads", so the next brief and scripts follow it.
+  app.post("/api/ad-research/:id/use-idea", async (request) => {
+    const input = body(z.object({ productId: z.string().uuid() }), request.body);
+    const ad = (await runtime.adResearch.list()).find((item) => item.id === (request.params as { id: string }).id);
+    if (!ad?.analysis) throw new DomainError("AD_RESEARCH_NOT_READY", "Claude has not written the notes for this ad yet.");
+    const product = await runtime.service.getProduct(input.productId);
+    const focus = `${ad.analysis.productIdea}\nHook ideas: ${ad.analysis.hookLines.join(" / ")}`.slice(0, 5000);
+    return runtime.service.updateProduct(product.id, { name: product.name, slug: product.slug, description: product.description, claims: product.claims, defaultCta: product.defaultCta, creativeNotes: focus, assets: product.assets, ...(product.personalizationVisualAuthority ? { personalizationVisualAuthority: product.personalizationVisualAuthority } : {}) });
+  });
   app.get("/api/videos/:id/download",async(request,reply)=>{const video=await runtime.winnerVideoStore.getVideo((request.params as{id:string}).id);if(video.status!=="READY"||!video.outputAssetId)throw new DomainError("VIDEO_NOT_READY","This video is not ready yet.");const asset=await runtime.storage.getAsset(video.outputAssetId);const filename=`${video.plan.title.replace(/[^A-Za-z0-9._ -]/g,"").trim().replace(/\s+/g,"-").slice(0,80)||"video"}.mp4`;if(asset.storageProvider==="s3"&&runtime.durableMediaStore){const reference=await runtime.durableMediaStore.getDownloadReference(asset.id,{downloadFilename:filename});return reply.redirect(reference.url);}return reply.header("Content-Type","video/mp4").header("Content-Disposition",`attachment; filename="${filename}"`).send(Buffer.from(await runtime.storage.read(asset.storageKey)));});
 
   app.get("/api/assets/:id", async (request, reply) => {

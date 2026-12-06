@@ -48,6 +48,8 @@ export { CreativeDnaService, canonicalizeCreativeDna, selectedWinnerDnaSnapshot 
 export { isMetaVideoUrl, MetaWinnerService, performanceFromMeta } from "./meta-winners.js";
 export { canonicalizeVideoPlan, missingVoiceEnding, spreadScenePhotos, WinnerJobRunner, WinnerVideoService } from "./winner-videos.js";
 export { factsFrom, htmlToText, StoreProductImporter } from "./store-import.js";
+export { AdResearchService, adStrength, landingImage, landingUrl, parseResearchTab, researchDate } from "./ad-research.js";
+export type { AdResearchView, AdStrength } from "./ad-research.js";
 export type { JobOutcome, VideoRenderer } from "./winner-videos.js";
 export type { MetaImportResult } from "./meta-winners.js";
 export { assertExecutionFeasible, buildExecutionFeasibilityPlan } from "./execution-feasibility.js";

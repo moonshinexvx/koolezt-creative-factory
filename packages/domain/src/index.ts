@@ -1249,6 +1249,68 @@ export interface CreativeDnaRepository {
   failOperation(id: string, status: "FAILED" | "SUBMISSION_UNKNOWN" | "RESULT_UNAVAILABLE", message: string, timestamp: string): Promise<void>;
 }
 
+/** One winning ad as Muse wrote it in the Ad Research sheet. */
+export type AdResearchSheetRow = Readonly<{
+  libraryId: string;
+  week: string;
+  checkedOn?: string;
+  niche: string;
+  advertiser: string;
+  product: string;
+  runningSince?: string;
+  monthsRunning?: number;
+  videoLength: string;
+  hook: string;
+  headline: string;
+  mainText: string;
+  adCopies?: number;
+  landingPage: string;
+  platforms: string;
+  adLink: string;
+}>;
+
+/** Claude's marketing notes on one researched ad, adapted to a Koolezt product. */
+export type AdResearchAnalysis = Readonly<{
+  whyItWorks: readonly string[];
+  hook: string;
+  angle: string;
+  emotion: string;
+  audience: string;
+  productId: string;
+  productIdea: string;
+  hookLines: readonly string[];
+  primaryText: string;
+  headline: string;
+  watchOut: string;
+}>;
+
+export type AdResearchStatus = "PENDING" | "RUNNING" | "DONE" | "FAILED";
+export type AdResearchAd = AdResearchSheetRow & Readonly<{
+  id: string;
+  imageUrl?: string;
+  imageChecked: boolean;
+  analysisStatus: AdResearchStatus;
+  analysis?: AdResearchAnalysis;
+  analysisError?: string;
+  firstSeenAt: string;
+  updatedAt: string;
+}>;
+
+export interface AdResearchRepository {
+  /** Adds new ads (waiting for analysis) and refreshes the sheet fields of known ones; returns how many were new. */
+  upsertRows(rows: readonly AdResearchSheetRow[], timestamp: string): Promise<Readonly<{ added: number; updated: number }>>;
+  list(): Promise<readonly AdResearchAd[]>;
+  get(id: string): Promise<AdResearchAd>;
+  listImageUnchecked(limit: number): Promise<readonly AdResearchAd[]>;
+  setImage(id: string, imageUrl: string | undefined, timestamp: string): Promise<void>;
+  /** Marks the oldest waiting ad as RUNNING and returns it. */
+  claimNextAnalysis(timestamp: string): Promise<AdResearchAd | undefined>;
+  finishAnalysis(id: string, outcome: Readonly<{ analysis: AdResearchAnalysis } | { error: string }>, timestamp: string): Promise<void>;
+  queueAnalysis(id: string, timestamp: string): Promise<void>;
+  /** Analyses cut off by a restart are failed, never repeated automatically (they are paid calls). */
+  failInterrupted(timestamp: string): Promise<number>;
+}
+
 export class DomainError extends Error {
   constructor(
     public readonly code: string,

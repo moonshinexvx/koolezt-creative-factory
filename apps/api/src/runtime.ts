@@ -1,11 +1,12 @@
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { PublisherClient } from "./publisher.js";
-import { CompositionProviderRegistry, CreativeDnaService, CreativeFactoryService, CreativeStrategyService, isMetaVideoUrl, MetaWinnerService, StoreProductImporter, VideoProviderRegistry, WinnerJobRunner, WinnerVideoService } from "@koolezt/application";
+import { AdResearchService, CompositionProviderRegistry, landingImage, CreativeDnaService, CreativeFactoryService, CreativeStrategyService, isMetaVideoUrl, MetaWinnerService, StoreProductImporter, VideoProviderRegistry, WinnerJobRunner, WinnerVideoService } from "@koolezt/application";
 import { DomainError } from "@koolezt/domain";
-import { DesktopCompositionProvider, PostgresCreativeDnaStore, PostgresWinnerJobStore, PostgresWinnerVideoStore, PostgresCreativeStrategyStore, PostgresDesktopRenderJobStore, PostgresDurableMediaAssetCatalog, PostgresExternalMediaStagingStore, PostgresFactoryRepository, PostgresMediaAssetCatalog, PostgresRenderWorkerIdentityStore, PostgresProjectArchiveStore, PostgresVariantCreativePackageStore, PostgresVariantFactoryStore, createPostgresPool } from "@koolezt/infrastructure";
+import { DesktopCompositionProvider, PostgresAdResearchStore, PostgresCreativeDnaStore, PostgresWinnerJobStore, PostgresWinnerVideoStore, PostgresCreativeStrategyStore, PostgresDesktopRenderJobStore, PostgresDurableMediaAssetCatalog, PostgresExternalMediaStagingStore, PostgresFactoryRepository, PostgresMediaAssetCatalog, PostgresRenderWorkerIdentityStore, PostgresProjectArchiveStore, PostgresVariantCreativePackageStore, PostgresVariantFactoryStore, createPostgresPool } from "@koolezt/infrastructure";
 import { CloudflareAccessVerifier } from "./browser-auth.js";
 import { PlanVideoRenderer, DurableReadyPublisher, FakeExternalMediaDeliveryProvider, FfmpegCreativeDnaPreprocessor, FfprobeMediaInspector, HybridDurableMediaStore, InlineCompositionOutputIngestor, LocalReadyPublisher, LocalStorageProvider, S3DurableMediaStore, S3ExternalMediaDeliveryProvider, StorageBackedMediaInspector } from "@koolezt/media";
-import { ClaudeCreativeProvider, CreatomateCompositionProvider, HttpMetaAdsGateway, OpenAIAudioTranscriber, CreatomateOutputIngestor, ElevenLabsVoiceProvider, FakeCompositionProvider, OpenAISceneImageProvider, FakeCreativeProvider, FakeVideoGenerationProvider, FakeVoiceProvider, HttpCreatomateTransport, HttpKlingTransport, HttpSeedanceTransport, KlingOutputIngestor, KlingVideoGenerationProvider, OpenAICreativeProvider, OpenAIVoiceProvider, OPENAI_VOICE_DEFAULT_STYLE, RoutedVideoOutputIngestor, SeedanceOutputIngestor, SeedanceVideoGenerationProvider, UnavailableCompositionProvider, UnavailableVideoGenerationProvider } from "@koolezt/providers";
+import { ClaudeAdResearchAnalyst, ClaudeCreativeProvider, GoogleSheetsReader, CreatomateCompositionProvider, HttpMetaAdsGateway, OpenAIAudioTranscriber, CreatomateOutputIngestor, ElevenLabsVoiceProvider, FakeCompositionProvider, OpenAISceneImageProvider, FakeCreativeProvider, FakeVideoGenerationProvider, FakeVoiceProvider, HttpCreatomateTransport, HttpKlingTransport, HttpSeedanceTransport, KlingOutputIngestor, KlingVideoGenerationProvider, OpenAICreativeProvider, OpenAIVoiceProvider, OPENAI_VOICE_DEFAULT_STYLE, RoutedVideoOutputIngestor, SeedanceOutputIngestor, SeedanceVideoGenerationProvider, UnavailableCompositionProvider, UnavailableVideoGenerationProvider } from "@koolezt/providers";
 import type { ClaudeEffort } from "@koolezt/providers";
 
 export function createRuntime(env = process.env) {
@@ -178,8 +179,20 @@ export function createRuntime(env = process.env) {
   // Product import reads only the owner's own store (public Shopify product data); other hosts are refused.
   const storeImporter = new StoreProductImporter({ catalog: service, storage, allowedHosts: (env.PRODUCT_IMPORT_HOSTS ?? "www.koolezt.com,koolezt.com").split(",").map((host) => host.trim()).filter(Boolean) });
   // Koolezt Publisher on this server; without its intake key the Send to Publisher button explains what is missing.
+  // Ad Research: Muse's weekly sheet of winning US ads, read with the Google service account, notes by Claude.
+  let researchSheets: GoogleSheetsReader | undefined;
+  if (env.AD_RESEARCH_SHEET_ID && env.GOOGLE_SERVICE_ACCOUNT_KEY_FILE) {
+    try { researchSheets = new GoogleSheetsReader({ account: JSON.parse(readFileSync(env.GOOGLE_SERVICE_ACCOUNT_KEY_FILE, "utf8")), spreadsheetId: env.AD_RESEARCH_SHEET_ID }); }
+    catch (error) { console.error("ad research sheet is not available", { errorName: error instanceof Error ? error.name : "UnknownError" }); }
+  }
+  const adResearch = new AdResearchService({
+    store: new PostgresAdResearchStore(pool), products: () => service.listProducts(), findImage: (landingPage) => landingImage(landingPage),
+    ...(researchSheets ? { sheets: researchSheets } : {}),
+    ...(env.ANTHROPIC_API_KEY ? { analyst: new ClaudeAdResearchAnalyst({ apiKey: env.ANTHROPIC_API_KEY, model: env.CLAUDE_RESEARCH_MODEL ?? "claude-sonnet-5-5", effort: claudeEffort("CLAUDE_RESEARCH_EFFORT", "low") }) } : {})
+  });
   const publisher = env.PUBLISHER_INTAKE_KEY ? new PublisherClient({ url: env.PUBLISHER_URL ?? "http://127.0.0.1:3300", key: env.PUBLISHER_INTAKE_KEY }) : undefined;
   return {
+    adResearch,
     publisher,
     storeImporter,
     metaWinners,
