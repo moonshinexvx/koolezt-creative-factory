@@ -2,6 +2,63 @@
 
 Internal Phase 1 foundation for the Koolezt concept-to-READY video production workflow.
 
+## Handover status (2026-12-07)
+
+This is the current state for the agent taking over. The older sections below describe the original Phase 1 design; the app has since been rebuilt as **winner → video plans → one-click render on the VPS**.
+
+### Where it runs
+- **Live:** https://creative.printwlove.com (Cloudflare Tunnel + Cloudflare Access). The API binds to 127.0.0.1 only.
+- **VPS:** `ssh koolezt-vps` (the user's SSH alias; the server moved to a new host on 2026-12-01), checkout `~/apps/koolezt-creative-factory`.
+- **Branch:** `claude/claude-creative-provider`. It is live but **not merged to main**. The deployed commit is `58e45bc` (2026-12-06).
+- **Services:** `koolezt-creative-api` and `koolezt-creative-worker` (systemd, `User=koolezt`, `EnvironmentFile=.env.production`). The worker has a drop-in `limits.conf` with `CPUQuota=150%` and `MemoryMax=1536M`. After the host move, systemd warns that the unit files "changed on disk"; `sudo systemctl daemon-reload` clears it (the limits are applied).
+- **Shared server:** the server also runs the revenue app **Koolezt Art Generator (pet-artwork-generator)**, Koolezt OS, Store Tools and Koolezt Publisher. Anything CPU-heavy must stay low priority and capped; renders already run at nice 19 / ionice idle, 2 threads, one at a time, and wait when load is high.
+
+### Pages (current app)
+- **Winners:** analyze a winning ad (upload, or import from Meta Ads read-only with `META_ADS_ACCESS_TOKEN` / `META_AD_ACCOUNT_IDS`). Claude writes the report and Creative DNA.
+- **Products:** products imported from the store link (`PRODUCT_IMPORT_HOSTS`). The **"Focus for new ads"** field (`creativeNotes`) steers every new brief and script.
+- **Make videos:** creative brief (choose angles) → 3–12 scripts → critic review → **Make selected videos**. Rendering is FFmpeg on the VPS (photo motion / stop motion), with an OpenAI voice and optional AI scene images. Each video gets a **Meta ad copy** and a **Send to Publisher** button.
+- **All videos:** every finished video.
+- **Ad Research (new, `/research`):** see below.
+
+### Ad Research (deployed 2026-12-06)
+- **Source:** Muse fills one tab per week (`Week DD-MM`) of winning **US** ads from the Meta Ad Library in Google Sheet `18g_WkfnhZR6psPFdjB5F-kzEadWjdBQDLgQ29AxnJ5I`.
+  - Row 1 is `Date | DD-MM-YYYY`, then the header row.
+  - Columns are read **by header name**: No., Niche, Advertiser, Product, Running since, Months running, Video length, Hook (first 3 sec), Headline, Main text, Ad copies, Landing page, Platforms, Ad link.
+  - Rows without an Ad Library `id=` link are skipped.
+- **Settings:** `AD_RESEARCH_SHEET_ID`, plus `GOOGLE_SERVICE_ACCOUNT_KEY_FILE=/home/koolezt/secrets/publisher-google.json`, which reuses Publisher's service account `publisher@koolezt-publisher.iam.gserviceaccount.com`. The sheet must be shared with that address (Viewer).
+- **Worker cycle:**
+  - The worker reads the sheet every 6 h (`AD_RESEARCH_SYNC_MS`), and the page also has **Check the sheet now**. Each ad is stored once in `ad_research_ads` (migration 0031), keyed by its library ID.
+  - Next it takes a picture from the landing page's `og:image`. This is SSRF-guarded: https only, private IPs are refused, and redirects are re-checked.
+  - Then **Claude** (`CLAUDE_RESEARCH_MODEL`, default `claude-sonnet-5-5`, effort low) writes the notes for each ad: why it works, an idea for the closest Koolezt product, hook lines, ad copy, and what to watch out for. That's about $0.02 per ad, one ad at a time.
+- **Failures:** a failed or interrupted note is **never repeated automatically** (paid call); the **Analyze again** button re-queues it.
+- **Strength score:** computed locally from months running (up to 70), extra ad copies (up to 20) and video format (10).
+- **Limits:** the Ad Library has no likes or shares, and there is no "still running" check because there is no API access. The Meta Ad Library API was rejected (it has no US commercial ads), and the user has no budget for spy tools. Muse can't take per-ad screenshots, so most cards show a text tile until Muse fills **Landing page**.
+- **First run (2026-12-06):** 22 ads from "Week 07-12" were read and analyzed. Code: `packages/*/src/ad-research.ts`, `apps/web/src/research.tsx`, `tests/ad-research.test.ts`.
+
+### Deploy (the user runs these; restart needs their sudo password)
+Run one command at a time and check each marker before the next:
+```bash
+cd ~/apps/koolezt-creative-factory && git pull && pnpm install && pnpm build && echo BUILD-OK
+DATABASE_URL="$(grep '^DATABASE_URL=' .env.production | cut -d= -f2-)" pnpm db:migrate && echo MIGRATE-OK
+sudo systemctl restart koolezt-creative-api koolezt-creative-worker && echo DEPLOYED
+```
+- Back up `.env.production` before editing it (`cp .env.production .env.production.bak-YYYYMMDD`). Never print secrets; check keys with `grep -c '^NAME=' .env.production`.
+- Before a migration that removes data, run `pnpm db:migrate:dry-run` and take a `pg_dump` backup.
+- Health check: `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/health` (the API answers 308 over plain http).
+
+### Working rules agreed with the user
+- Work in a local clone on a `claude/*` branch. Never commit to `deploy/*`, `codex/*` or `feat/*`, never force-push, and don't edit files on the VPS. Ask before any deploy or merge.
+- Paid AI calls (Claude, OpenAI images and voice, Kling, Seedance) are never retried automatically.
+- Creative Factory is **not** linked to Koolezt OS.
+- Prompts follow the **truth rules** (`TRUTH_RULES` in `packages/providers/src/creative-contract.ts`): no invented reviews, numbers or claims, and no made-up customer testimonials (Meta and FTC rules).
+- Don't mention or enforce the team's render time window in the app.
+
+### Open items
+- Merge `claude/claude-creative-provider` into main once the user agrees.
+- Muse should always fill **Landing page** (only 5 of 22 had one), so cards get pictures.
+- Phase 2 (agreed, not started): per-scene motion with the Kling / Seedance API, and a feedback loop from Meta results.
+- `pnpm lint` has one older error in `apps/api/src/publisher.ts` (`no-explicit-any`).
+
 ## Current implementation status
 
 Milestone 2 adds locally runnable infrastructure around the foundation slice:
