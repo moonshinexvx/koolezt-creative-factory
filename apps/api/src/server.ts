@@ -207,6 +207,16 @@ export function buildServer(runtime: Runtime = createRuntime()) {
     const focus = `${ad.analysis.productIdea}\nHook ideas: ${ad.analysis.hookLines.join(" / ")}`.slice(0, 5000);
     return runtime.service.updateProduct(product.id, { name: product.name, slug: product.slug, description: product.description, claims: product.claims, defaultCta: product.defaultCta, creativeNotes: focus, assets: product.assets, ...(product.personalizationVisualAuthority ? { personalizationVisualAuthority: product.personalizationVisualAuthority } : {}) });
   });
+  // Breed fact videos: add a breed (starts one paid research run), research again, approve the fact sheet, remove.
+  const breedId = (request: FastifyRequest) => z.string().uuid().parse((request.params as { id: string }).id);
+  app.get("/api/breed-videos", async () => ({ ...runtime.breedVideos.status(), items: await runtime.breedVideos.list() }));
+  app.post("/api/breed-videos", async (request) => {
+    const input = body(z.object({ species: z.enum(["DOG", "CAT"]), breed: z.string().min(1).max(120) }), request.body);
+    return runtime.breedVideos.add(input.species, input.breed, actor(request));
+  });
+  app.post("/api/breed-videos/:id/research", async (request) => runtime.breedVideos.researchAgain(breedId(request)));
+  app.post("/api/breed-videos/:id/approve", async (request) => runtime.breedVideos.approve(breedId(request), actor(request)));
+  app.delete("/api/breed-videos/:id", async (request) => { await runtime.breedVideos.remove(breedId(request)); return { removed: true }; });
   app.get("/api/videos/:id/download",async(request,reply)=>{const video=await runtime.winnerVideoStore.getVideo((request.params as{id:string}).id);if(video.status!=="READY"||!video.outputAssetId)throw new DomainError("VIDEO_NOT_READY","This video is not ready yet.");const asset=await runtime.storage.getAsset(video.outputAssetId);const filename=`${video.plan.title.replace(/[^A-Za-z0-9._ -]/g,"").trim().replace(/\s+/g,"-").slice(0,80)||"video"}.mp4`;if(asset.storageProvider==="s3"&&runtime.durableMediaStore){const reference=await runtime.durableMediaStore.getDownloadReference(asset.id,{downloadFilename:filename});return reply.redirect(reference.url);}return reply.header("Content-Type","video/mp4").header("Content-Disposition",`attachment; filename="${filename}"`).send(Buffer.from(await runtime.storage.read(asset.storageKey)));});
 
   app.get("/api/assets/:id", async (request, reply) => {

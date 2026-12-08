@@ -1388,6 +1388,71 @@ export interface AdResearchRepository {
   failInterrupted(timestamp: string): Promise<number>;
 }
 
+/** Breed fact videos: what the Marketing Agent found about one breed, checked against its sources. */
+export type BreedSpecies = "DOG" | "CAT";
+export const BREED_FACT_TOPICS = ["ORIGIN", "HISTORY", "SIZE", "LIFESPAN", "COAT", "TEMPERAMENT", "CARE", "HEALTH", "FUN_FACT"] as const;
+export type BreedFactTopic = (typeof BREED_FACT_TOPICS)[number];
+/** VERIFIED: two sources on different websites agree. Anything else never reaches the script. */
+export type BreedFactStatus = "VERIFIED" | "ONE_SOURCE" | "CONFLICT";
+export type BreedSource = Readonly<{ url: string; title: string }>;
+export type BreedFact = Readonly<{ id: string; topic: BreedFactTopic; fact: string; sources: readonly BreedSource[]; status: BreedFactStatus; note?: string }>;
+export type BreedScriptBeat = Readonly<{ text: string; factIds: readonly string[] }>;
+export type BreedScript = Readonly<{
+  hook: string;
+  beats: readonly BreedScriptBeat[];
+  ending: string;
+  /** A Koolezt product the ending points to, when one fits the breed. */
+  productId?: string;
+  words: number;
+  seconds: number;
+}>;
+export type BreedFactSheet = Readonly<{
+  breed: string;
+  species: BreedSpecies;
+  facts: readonly BreedFact[];
+  script: BreedScript;
+  /** Script lines dropped because they used a fact that was not verified. */
+  droppedBeats: readonly string[];
+  /** Every page the agent actually opened or found in a search. */
+  sourcesSeen: number;
+}>;
+export type BreedResearchUsage = Readonly<{ model: string; inputTokens: number; outputTokens: number; cacheReadTokens: number; webSearches: number; webFetches: number }>;
+/** What Claude hands back before the checks: every claim with the pages it came from. */
+export type BreedResearchDraft = Readonly<{
+  facts: readonly Readonly<{ id: string; topic: BreedFactTopic; fact: string; sourceUrls: readonly string[]; agreement: "AGREE" | "DISAGREE" | "ONE_SOURCE"; note?: string }>[];
+  script: Readonly<{ hook: string; beats: readonly BreedScriptBeat[]; ending: string; productId?: string }>;
+}>;
+export type BreedVideoStatus = "PENDING" | "RUNNING" | "READY" | "FAILED" | "APPROVED";
+export type BreedVideo = Readonly<{
+  id: string;
+  species: BreedSpecies;
+  breed: string;
+  status: BreedVideoStatus;
+  factSheet?: BreedFactSheet;
+  error?: string;
+  usage?: BreedResearchUsage;
+  requestedBy: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}>;
+export interface BreedVideoRepository {
+  /** Adds a breed waiting for research; a breed already listed for the species is refused. */
+  create(input: Readonly<{ species: BreedSpecies; breed: string; requestedBy: string }>, timestamp: string): Promise<BreedVideo>;
+  list(): Promise<readonly BreedVideo[]>;
+  get(id: string): Promise<BreedVideo>;
+  /** Marks the oldest waiting breed as RUNNING and returns it. */
+  claimNext(timestamp: string): Promise<BreedVideo | undefined>;
+  finish(id: string, outcome: Readonly<{ factSheet: BreedFactSheet; usage: BreedResearchUsage } | { error: string; usage?: BreedResearchUsage }>, timestamp: string): Promise<void>;
+  /** Queues the research again (clears an approval); refused while it runs. */
+  queue(id: string, timestamp: string): Promise<void>;
+  approve(id: string, actor: string, timestamp: string): Promise<BreedVideo>;
+  remove(id: string): Promise<void>;
+  /** Research cut off by a restart is failed, never repeated automatically (it is a paid call). */
+  failInterrupted(timestamp: string): Promise<number>;
+}
+
 export class DomainError extends Error {
   constructor(
     public readonly code: string,

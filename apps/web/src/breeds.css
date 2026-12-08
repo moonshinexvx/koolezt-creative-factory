@@ -1,0 +1,26 @@
+.breed-form{display:grid;gap:8px}
+.breed-form input{width:100%;padding:7px 8px;border:1px solid #b7c2d1;border-radius:6px;box-sizing:border-box}
+.breed-list{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:6px}
+.breed-list button{width:100%;display:grid;gap:2px;text-align:left;padding:8px 10px;border:1px solid #d3dae3;border-radius:8px;background:#fff}
+.breed-state{font-size:12px;color:#4a5f7d}
+.breed-state.s-ready{color:#8a4b12}.breed-state.s-approved{color:#1f5f3a}.breed-state.s-failed{color:#a12b2b}
+.breed-title{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.breed-title h2{margin:0}
+.link-danger{margin-left:auto;background:none;border:none;color:#a12b2b;text-decoration:underline;cursor:pointer}
+.breed-sheet{display:grid;gap:16px;margin-top:12px}
+.breed-script ol{margin:0 0 12px;padding-left:20px;display:grid;gap:6px;font-size:15px;line-height:1.4}
+.breed-hook{list-style:none;margin-left:-20px}
+.breed-hook b{display:inline-block;min-width:60px;color:#1d4f86;font-size:12px;text-transform:uppercase}
+.breed-cite a{margin-left:6px;font-size:11px;padding:1px 5px;border-radius:4px;background:#e6f0fb;color:#1d4f86;text-decoration:none}
+.breed-product{color:#1f5f3a;font-weight:600}
+.breed-facts{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
+.breed-fact{display:grid;gap:6px;align-content:start;padding:10px 12px;border:1px solid #d3dae3;border-left-width:4px;border-radius:8px;background:#fff}
+.breed-fact.f-verified{border-left-color:#1f5f3a}.breed-fact.f-conflict{border-left-color:#a12b2b}.breed-fact.f-one_source{border-left-color:#c58a2a}
+.breed-fact header{display:flex;gap:8px;align-items:center;font-size:12px;color:#4a5f7d}
+.breed-id{font-weight:700;color:#152746}
+.breed-status{margin-left:auto;font-weight:600}
+.breed-fact.f-verified .breed-status{color:#1f5f3a}.breed-fact.f-conflict .breed-status{color:#a12b2b}.breed-fact.f-one_source .breed-status{color:#8a4b12}
+.breed-fact p{margin:0;font-size:14px;line-height:1.4}
+.breed-note{font-size:13px!important;color:#7a4510;background:#fdf0e1;padding:6px 8px;border-radius:6px}
+.breed-fact ul{margin:0;padding-left:16px;font-size:12px;display:grid;gap:2px}
+.breed-fact li{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

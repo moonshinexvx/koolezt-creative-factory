@@ -20,6 +20,7 @@ This is the current state for the agent taking over. The older sections below de
 - **Products:** the **Make videos for this product** box is at the top of a product's page (moved there 2026-12-08), above the details and photos. Every scrolling column ends with extra space (`style.css`), so its last item can be scrolled above the Windows taskbar when the browser window reaches under it.
 - **All videos:** every finished video.
 - **Ad Research (new, `/research`):** see below.
+- **Breed videos (new, `/breeds`):** dog and cat breed fact videos; step 1 (Marketing Agent) is built, see below.
 
 ### Ad Research (deployed 2026-12-06)
 - **Source:** Muse fills one tab per week (`Week DD-MM`) of winning **US** ads from the Meta Ad Library in Google Sheet `18g_WkfnhZR6psPFdjB5F-kzEadWjdBQDLgQ29AxnJ5I`.
@@ -36,6 +37,20 @@ This is the current state for the agent taking over. The older sections below de
 - **Strength score:** computed locally from months running (up to 70), extra ad copies (up to 20) and video format (10).
 - **Limits:** the Ad Library has no likes or shares, and there is no "still running" check because there is no API access. The Meta Ad Library API was rejected (it has no US commercial ads), and the user has no budget for spy tools. Muse can't take per-ad screenshots, so most cards show a text tile until Muse fills **Landing page**.
 - **First run (2026-12-06):** 22 ads from "Week 07-12" were read and analyzed. Code: `packages/*/src/ad-research.ts`, `apps/web/src/research.tsx`, `tests/ad-research.test.ts`.
+
+### Breed fact videos, step 1: Marketing Agent (branch `claude/breed-fact-videos`, 2026-12-08)
+Engagement videos about one dog or cat breed in a papercut 3D style. The **Marketing Agent** finds and checks the facts and writes the script; the owner approves; then the **Creator Agent** (step 2, not built yet) builds the papercut scene with Claude, Three.js and the `xikhar/papercraft` skill, and the PC records it.
+- **Page:** **Breed videos** (`/breeds`). Pick Dog or Cat, type the breed, **Research this breed**. Each breed appears once per animal (`breed_videos`, migration 0033).
+- **Research (one paid run, never repeated automatically):** the worker takes one waiting breed at a time (`BREED_RESEARCH_POLL_MS`, 10 s).
+  - Call 1: Claude (`CLAUDE_BREED_MODEL`, default `claude-opus-5-5`, effort `CLAUDE_BREED_EFFORT`, default medium) with web search (at most 8) and web fetch (at most 6). It prefers breed clubs and registries (AKC, The Kennel Club, FCI, CFA, TICA), vet schools and encyclopedias, and writes notes with the URL after each claim. A paused turn (`pause_turn`) is resumed up to 3 times.
+  - Call 2: the same model without tools and with structured output turns the notes into 6–14 facts and a script. Its `sourceUrls` must come from the pages the search really returned (an enum built from the search and fetch results), so a URL Claude writes from memory is impossible.
+- **Fact check in code (`buildBreedFactSheet`):** a fact is **VERIFIED** only when Claude marks it AGREE *and* its sources are on two different websites (`vet.cornell.edu` and `cornell.edu` count as one). Disagreeing sources become **CONFLICT** (with both versions in a note); anything else is **ONE_SOURCE**. Script lines that use an unverified fact are dropped and listed; with fewer than 2 checked lines the run fails instead of making a thin script.
+- **Script:** hook (no fact claims), 3–4 one-fact lines, ending (a follow/comment prompt, or a soft pointer to a Koolezt product when one suits the breed's owners). It is timed at 2.5 spoken words a second, aiming at about 15 s. Truth rules apply.
+- **Cost:** the page shows what each run used (Claude tokens at list price, plus the number of web searches and pages read). Expected: well under $1 a breed.
+- **Approve:** **Approve facts and script** records who approved and when. **Research again** asks first and clears an approval. A run cut off by a restart is marked failed, not repeated.
+- **Why the two-source rule:** the example page the owner sent (a-z-animals.com French Bulldog) gave the lifespan as 5, 10–12 and 10–14 years and three different weights. Facts are rewritten in our words; no text, infographics or photos are copied from source sites.
+- Code: `packages/*/src/breed-videos.ts`, `packages/providers/src/breed-research.ts`, `apps/web/src/breeds.tsx`. Tests: `tests/breed-videos.test.ts` (fake Claude, no paid calls).
+- **Step 2 (next):** Creator Agent: one papercut Three.js template (intro, origin, size, personality, fun fact, ending) with a paper model per breed, recorded frame by frame by a headless browser on the PC at 1080x1920, then voice and music. Template once: about $3–8 of Claude; each breed after that: about $0.70–1.70.
 
 ### Video engine: motion pack, step A (branch `claude/motion-pack`, 2026-12-08)
 Everything is in the shared renderer `packages/media/src/plan-video-renderer.ts`, so it renders the same on the VPS and on a future desktop worker. Plans keep their data shape; the new fields are optional, so older plans render as before (with easing).
@@ -74,7 +89,7 @@ sudo systemctl restart koolezt-creative-api koolezt-creative-worker && echo DEPL
 - Health check: `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3100/health` should print `200`. Production sets `APP_PORT=3100`; port 3000 is only the local-development default.
 
 ### Tests (state on 2026-12-08)
-- `pnpm typecheck` and `pnpm test` pass (326 tests on `claude/pc-render-worker`; the 24 skipped are opt-in paid/integration tests).
+- `pnpm typecheck` and `pnpm test` pass (335 tests on `claude/breed-fact-videos`; the 24 skipped are opt-in paid/integration tests).
 - The caption-render tests in `tests/winner-videos.test.ts` need an FFmpeg with the `drawtext` filter. The FFmpeg bundled in `ffmpeg-static` has none, so `tests/support/ffmpeg.ts` picks, in order: `FFMPEG_PATH`, a system FFmpeg with `drawtext` (`/usr/bin`, `/usr/local/bin`, `/opt/homebrew/bin`), then `ffmpeg-static`. The VPS finds `/usr/bin/ffmpeg` (6.1) on its own; production renders with that same FFmpeg.
 - On the owner's Mac, a full static FFmpeg 9.1 from evermeet.cx is at `~/.local/ffmpeg/ffmpeg`. Run tests there with `FFMPEG_PATH=$HOME/.local/ffmpeg/ffmpeg pnpm test`. (evermeet's `getrelease` download API was removed in 2026; use the direct `ffmpeg-<version>.zip` link from https://evermeet.cx/ffmpeg/.)
 - The caption font is chosen per platform: DejaVu Sans Bold on Linux, Arial Bold on Windows, and Arial Bold (`/System/Library/Fonts/Supplemental/Arial Bold.ttf`) on macOS, so render tests can run on a Mac.

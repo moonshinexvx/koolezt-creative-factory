@@ -86,6 +86,26 @@ researchSyncTimer.unref();
 const researchQueueTimer = setInterval(() => void researchStart.then(() => runAdResearch(false)), Number(process.env.AD_RESEARCH_POLL_MS ?? "20000"));
 researchQueueTimer.unref();
 
+// Breed fact videos: research waits for a click in the app; one breed at a time. A run cut off by a restart is
+// marked failed, not repeated, because it is a paid call.
+let breedRunning = false;
+const runBreedResearch = async () => {
+  if (breedRunning) return;
+  breedRunning = true;
+  try {
+    while (!stopping && await runtime.breedVideos.researchNext()) { /* one breed at a time */ }
+  } catch (error) {
+    console.error("breed research failed", { errorName: error instanceof Error ? error.name : "UnknownError" });
+  } finally {
+    breedRunning = false;
+  }
+};
+const breedStart = runtime.breedVideos.failInterrupted()
+  .then((count) => { if (count) console.log("breed research stopped by a restart", { count }); })
+  .catch(() => undefined);
+const breedTimer = setInterval(() => void breedStart.then(runBreedResearch), Number(process.env.BREED_RESEARCH_POLL_MS ?? "10000"));
+breedTimer.unref();
+
 let stopping = false;
 const shutdown = async () => {
   if (stopping) return;
@@ -97,8 +117,9 @@ const shutdown = async () => {
   clearTimeout(researchFirstRun);
   clearInterval(researchSyncTimer);
   clearInterval(researchQueueTimer);
+  clearInterval(breedTimer);
   // Let a running job finish its current step before closing the database pool.
-  while (jobLoopRunning || researchRunning) await new Promise((resolve) => setTimeout(resolve, 250));
+  while (jobLoopRunning || researchRunning || breedRunning) await new Promise((resolve) => setTimeout(resolve, 250));
   await runtime.pool.end();
 };
 process.once("SIGTERM", () => void shutdown());
