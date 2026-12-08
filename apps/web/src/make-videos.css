@@ -121,3 +121,10 @@
 .focus-frame{position:relative;width:180px;cursor:crosshair;border:1px solid #c9d6e6;border-radius:6px;overflow:hidden}.focus-frame img{display:block;width:100%}
 .focus-dot{position:absolute;width:16px;height:16px;margin:-8px 0 0 -8px;border:3px solid #fff;border-radius:50%;background:#e95b28;box-shadow:0 0 0 1px #0006;pointer-events:none}
 .focus-picker button{justify-self:start;font-size:12px;padding:4px 8px}
+
+/* PC render worker status */
+.pc-renderer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
+.pc-badge { border-radius: 999px; padding: 2px 10px; font-weight: 600; }
+.pc-badge.online { background: #e3f6e8; color: #1d6b34; }
+.pc-badge.offline { background: #f1f1f1; color: #666; }
+.setup-code { font-family: ui-monospace, monospace; letter-spacing: 0.08em; }

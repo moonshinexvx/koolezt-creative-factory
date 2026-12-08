@@ -5,10 +5,10 @@ import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { canonicalizeVideoPlan, CreativeDnaService, missingVoiceEnding, spreadScenePhotos, CreativeFactoryService, WinnerJobRunner, WinnerVideoService } from "@koolezt/application";
 import type { VideoRenderer } from "@koolezt/application";
-import { InMemoryCreativeDnaStore, InMemoryCreativeStrategyStore, InMemoryFactoryRepository, InMemoryWinnerJobStore, InMemoryWinnerVideoStore } from "@koolezt/infrastructure";
+import { InMemoryCreativeDnaStore, InMemoryCreativeStrategyStore, InMemoryFactoryRepository, InMemoryPlanRenderJobStore, InMemoryWinnerJobStore, InMemoryWinnerVideoStore } from "@koolezt/infrastructure";
 import { FakeExternalMediaDeliveryProvider, InlineCompositionOutputIngestor, LocalReadyPublisher, LocalStorageProvider, MetadataMediaInspector, PlanVideoRenderer, buildPlanVideoArguments, planTimeline, voiceTempoFor, wrapText } from "@koolezt/media";
 import { FakeCompositionProvider, FakeCreativeProvider, FakeSceneImageProvider, FakeVideoGenerationProvider, FakeVoiceProvider } from "@koolezt/providers";
-import { sceneImagePrompt } from "@koolezt/domain";
+import { sceneImagePrompt, SERVER_RENDER_WORKER_ID } from "@koolezt/domain";
 import type { CreativeBrief, CreativeDnaPreprocessor } from "@koolezt/domain";
 import { captionFfmpegPath } from "./support/ffmpeg.js";
 import { CREATIVE_BRIEF_INSTRUCTIONS, VIDEO_SCRIPT_INSTRUCTIONS, winnerSourceOf } from "../packages/providers/src/creative-contract.js";
@@ -70,7 +70,7 @@ describe("video plan clean-up", () => {
   });
 });
 
-async function harness(options: Readonly<{ renderer?: VideoRenderer; loadAverage?: () => number }> = {}) {
+async function harness(options: Readonly<{ renderer?: VideoRenderer; loadAverage?: () => number; extra?: Partial<ConstructorParameters<typeof WinnerVideoService>[0]> }> = {}) {
   const root = await mkdtemp(join(tmpdir(), "winner-videos-"));
   const repository = new InMemoryFactoryRepository();
   const dna = new InMemoryCreativeDnaStore();
@@ -90,7 +90,7 @@ async function harness(options: Readonly<{ renderer?: VideoRenderer; loadAverage
   const reference = await dnaService.register({ productId: product.id, assetId: source.id, displayName: "Ad1", operatorStatus: "WINNER", actor: "owner" });
   const renderer: VideoRenderer = options.renderer ?? { probe: vi.fn(async () => ({ width: 1200, height: 1500, durationMs: 4_000 })), render: vi.fn(async () => ({ bytes: new Uint8Array([0, 0, 0, 24, ...Buffer.from("ftypisom")]), durationMs: 15_000 })) };
   const sceneImages = new FakeSceneImageProvider({ bytes: new Uint8Array(await readFile(join(root, "photo.jpg"))), mimeType: "image/jpeg", extension: "jpg" });
-  const service = new WinnerVideoService({ repository, dna, videos, jobs, provider, voice: new FakeVoiceProvider(resolve("tests/fixtures/vertical-1080x1920.mp4")), storage, renderer, sceneImages, loadAverage: options.loadAverage ?? (() => 0) });
+  const service = new WinnerVideoService({ repository, dna, videos, jobs, provider, voice: new FakeVoiceProvider(resolve("tests/fixtures/vertical-1080x1920.mp4")), storage, renderer, sceneImages, loadAverage: options.loadAverage ?? (() => 0), ...options.extra });
   const runner = new WinnerJobRunner({ jobs, handlers: { ANALYZE_WINNER: (job) => dnaService.runJob(job), WRITE_CREATIVE_BRIEF: (job) => service.writeBrief(job), WRITE_VIDEO_PLANS: (job) => service.writePlans(job), RENDER_VIDEO: (job) => service.renderVideo(job), GENERATE_SCENE_IMAGES: (job) => service.generateSceneImages(job) } });
   // Runs every due job; briefs waiting for the owner are approved with all their angles so plan tests can go end to end.
   const drain = async () => {
@@ -532,4 +532,91 @@ describe("winner to videos", () => {
       await expect(setup.service.attachSceneClip(video!.id, other.id)).rejects.toMatchObject({ code: "SCENE_CLIP_INVALID" });
     } finally { await setup.dispose(); }
   }, 60_000);
+});
+
+describe("rendering on the PC", () => {
+  /** A set of plans with one video queued to be made. */
+  async function queued(setup: Awaited<ReturnType<typeof harness>>) {
+    if (!(await setup.videos.listBatches()).length) { await setup.dnaService.requestAnalysis(setup.reference.id, crypto.randomUUID()); await setup.drain(); }
+    const batch = (await setup.videos.listBatches())[0] ?? await setup.service.requestPlans({ referenceId: setup.reference.id, count: 3, durationSeconds: 15, actor: "owner" });
+    await setup.drain();
+    const video = (await setup.videos.listVideos(batch.id)).find((item) => item.status === "PLANNED")!;
+    await setup.service.makeVideos(batch.id, [video.id]);
+    await setup.drain();
+    const job = (await setup.jobs.list(video.id)).find((item) => item.kind === "RENDER_VIDEO")!;
+    return { batch, video, job };
+  }
+
+  it("waits for the PC, makes the voiceover once, and finishes with the PC's video", async () => {
+    const planRenders = new InMemoryPlanRenderJobStore();
+    const setup = await harness({ extra: { planRenders, desktopWorkerOnline: async () => true } });
+    try {
+      const { video, job } = await queued(setup);
+      expect((await setup.videos.getVideo(video.id)).status).toBe("RENDERING");
+      expect(setup.renderer.render).not.toHaveBeenCalled();
+      expect(job).toMatchObject({ status: "PENDING", lastError: "Waiting for the PC to render." });
+      const [planJob] = await planRenders.latestForVideos([video.id]);
+      expect(planJob).toMatchObject({ state: "WAITING", operationKey: `plan:${job.operationKey}` });
+      // The recipe's files are stored, so the PC can download them.
+      expect((await setup.storage.read(planJob!.recipe.voice.file.storageKey)).byteLength).toBe(planJob!.recipe.voice.file.byteSize);
+      expect(planJob!.recipe.scenes[0]!.file.storageKey).toBe(setup.photo.storageKey);
+      // Checking again neither makes a second voiceover nor a second job.
+      await setup.service.renderVideo(job);
+      expect(await planRenders.latestForVideos([video.id])).toEqual([expect.objectContaining({ id: planJob!.id })]);
+      const claim = (await planRenders.claim("pc-1", 120_000))!;
+      expect(await setup.service.renderVideo(job)).toMatchObject({ status: "PENDING", lastError: "Rendering on the PC." });
+      const output = await setup.storage.put("winner-videos/pc.mp4", { bytes: new Uint8Array([0, 0, 0, 24, ...Buffer.from("ftypisom")]), mimeType: "video/mp4", extension: "mp4", metadata: {} });
+      await planRenders.succeed(claim.job.id, "pc-1", claim.leaseToken, { assetId: output.id, sha256: output.sha256, durationMs: 15_200 });
+      expect(await setup.service.renderVideo(job)).toEqual({ status: "COMPLETED" });
+      expect(await setup.videos.getVideo(video.id)).toMatchObject({ status: "READY", outputAssetId: output.id, durationMs: 15_200 });
+      expect(setup.renderer.render).not.toHaveBeenCalled();
+    } finally { await setup.dispose(); }
+  });
+
+  it("renders on the server when no PC is online", async () => {
+    const planRenders = new InMemoryPlanRenderJobStore();
+    const setup = await harness({ extra: { planRenders, desktopWorkerOnline: async () => false } });
+    try {
+      const { video } = await queued(setup);
+      expect((await setup.videos.getVideo(video.id)).status).toBe("READY");
+      expect(setup.renderer.render).toHaveBeenCalledTimes(1);
+      expect((await planRenders.latestForVideos([video.id]))[0]).toMatchObject({ state: "SUCCEEDED", workerId: SERVER_RENDER_WORKER_ID, serverAttempts: 1 });
+    } finally { await setup.dispose(); }
+  });
+
+  it("takes over on the server when the PC fails a video or keeps it waiting too long", async () => {
+    const planRenders = new InMemoryPlanRenderJobStore();
+    let aheadMs = 0;
+    const setup = await harness({ extra: { planRenders, desktopWorkerOnline: async () => true, now: () => new Date(Date.now() + aheadMs) } });
+    try {
+      const { video, job } = await queued(setup);
+      const claim = (await planRenders.claim("pc-1", 120_000))!;
+      await planRenders.fail(claim.job.id, "pc-1", claim.leaseToken, "PC_RENDER_FAILED", "Rendering on the PC failed.");
+      expect(await setup.service.renderVideo(job)).toEqual({ status: "COMPLETED" });
+      expect((await setup.videos.getVideo(video.id)).status).toBe("READY");
+      expect(setup.renderer.render).toHaveBeenCalledTimes(1);
+
+      const second = await queued(setup);
+      expect((await setup.videos.getVideo(second.video.id)).status).toBe("RENDERING");
+      // Ten minutes later the PC still has not taken it.
+      aheadMs = 10 * 60_000 + 1;
+      expect(await setup.service.renderVideo(second.job)).toEqual({ status: "COMPLETED" });
+      expect(setup.renderer.render).toHaveBeenCalledTimes(2);
+    } finally { await setup.dispose(); }
+  });
+
+  it("stops after the server's own tries fail and shows why", async () => {
+    const planRenders = new InMemoryPlanRenderJobStore();
+    const render = vi.fn(async () => { throw new Error("ffmpeg crashed"); });
+    const setup = await harness({ renderer: { probe: async () => ({ width: 1200, height: 1500, durationMs: 4_000 }), render }, extra: { planRenders, desktopWorkerOnline: async () => false } });
+    try {
+      const { video, job } = await queued(setup);
+      expect((await setup.videos.getVideo(video.id)).status).toBe("QUEUED");
+      expect(await setup.service.renderVideo(job)).toMatchObject({ status: "PENDING" });
+      expect(await setup.service.renderVideo(job)).toMatchObject({ status: "FAILED", lastError: "ffmpeg crashed" });
+      expect(await setup.videos.getVideo(video.id)).toMatchObject({ status: "FAILED", failureMessage: "ffmpeg crashed" });
+      expect(render).toHaveBeenCalledTimes(3);
+      expect((await planRenders.latestForVideos([video.id]))[0]).toMatchObject({ state: "FAILED", serverAttempts: 3 });
+    } finally { await setup.dispose(); }
+  });
 });

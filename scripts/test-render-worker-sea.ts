@@ -38,7 +38,7 @@ const server = createServer((request, response) => {
     response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ accepted: true }));
     return;
   }
-  if (request.method === "POST" && request.url === "/api/render-worker/v1/jobs/claim") {
+  if (request.method === "POST" && request.url === "/api/render-worker/v1/plan-jobs/claim") {
     response.writeHead(204).end();
     return;
   }

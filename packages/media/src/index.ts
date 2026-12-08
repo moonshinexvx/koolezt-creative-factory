@@ -408,6 +408,6 @@ export { S3ExternalMediaDeliveryProvider } from "./external-media-delivery.js";
 export { DurableReadyPublisher, S3DurableMediaStore, StorageBackedMediaInspector } from "./durable-media.js";
 export type { DurableAssetCatalog } from "./durable-media.js";
 export { HybridDurableMediaStore } from "./durable-media.js";
-export { audioFilterGraph, buildLoudnessMeasureArguments, buildPlanVideoArguments, defaultRenderFontPath, easeExpression, filterPath, foregroundBox, motionExpressions, parseLoudness, planTimeline, PlanVideoRenderer, voiceTempoFor, wrapText } from "./plan-video-renderer.js";
-export type { LoudnessMeasurement } from "./plan-video-renderer.js";
+export { audioFilterGraph, buildLoudnessMeasureArguments, buildPlanVideoArguments, defaultRenderFontPath, easeExpression, filterPath, foregroundBox, motionExpressions, parseLoudness, planTimeline, PLAN_VIDEO_ENCODERS, PLAN_VIDEO_FPS, PLAN_VIDEO_HEIGHT, PLAN_VIDEO_WIDTH, PlanVideoRenderer, voiceTempoFor, wrapText } from "./plan-video-renderer.js";
+export type { LoudnessMeasurement, PlanVideoEncoder } from "./plan-video-renderer.js";
 export type { PlanRenderInput, PlanRenderScene } from "./plan-video-renderer.js";

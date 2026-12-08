@@ -16,7 +16,7 @@ This is the current state for the agent taking over. The older sections below de
 ### Pages (current app)
 - **Winners:** analyze a winning ad (upload, or import from Meta Ads read-only with `META_ADS_ACCESS_TOKEN` / `META_AD_ACCOUNT_IDS`). Claude writes the report and Creative DNA.
 - **Products:** products imported from the store link (`PRODUCT_IMPORT_HOSTS`). The **"Focus for new ads"** field (`creativeNotes`) steers every new brief and script.
-- **Make videos:** creative brief (choose angles) → 3–12 scripts → critic review → **Make selected videos**. Rendering is FFmpeg on the VPS (photo motion / stop motion), with an OpenAI voice and optional AI scene images. Each video gets a **Meta ad copy** and a **Send to Publisher** button.
+- **Make videos:** creative brief (choose angles) → 3–12 scripts → critic review → **Make selected videos**. Rendering is FFmpeg on the owner's PC when it is online, otherwise on the VPS (photo motion / stop motion), with an OpenAI voice and optional AI scene images. Each video gets a **Meta ad copy** and a **Send to Publisher** button.
 - **All videos:** every finished video.
 - **Ad Research (new, `/research`):** see below.
 
@@ -49,6 +49,18 @@ Everything is in the shared renderer `packages/media/src/plan-video-renderer.ts`
 - Tests: `tests/motion-pack.test.ts`, including a real render through every new move and transition that measures -14 LUFS on the output.
 - Step B (planned): Whisper word timings, libass animated word captions, cuts on the spoken word, light sweep and LED glow.
 
+### PC render worker (branch `claude/pc-render-worker`, 2026-12-08)
+Videos render on the owner's PC (HUNGNVPC: i5-12400F, RTX 3060, on 9 AM–9 PM) when it is online, and on the VPS when it is not. Same renderer either way (`PlanVideoRenderer`), so a video looks the same wherever it was made.
+- **Flow:** **Make selected videos** queues a `RENDER_VIDEO` job as before. The VPS worker makes the voiceover (the paid call, once) and stores the voice and music in S3. It then writes a **render recipe** (scene files by storage key + sha256, sizes, moves, captions, focus point, punch, transitions, voice length, style) into `plan_render_jobs` (migration 0032) as `WAITING`.
+- **Who renders:** the PC claims the job (`POST /api/render-worker/v1/plan-jobs/claim`, capability `plan-video-v1`), downloads each file with its lease (checksums checked), renders with `h264_nvenc` (falls back to `libx264`), and uploads the MP4 straight to S3 with a signed URL. The VPS checks it with ffprobe (1080x1920, length within 1 s of the recipe's timeline, has sound) and marks the video READY on its next check (every 15 s).
+- **Backup on the VPS:** the server renders the job itself (low priority, load gate, 2 threads, as before) when no PC has checked in for 2 minutes, when the PC hasn't taken a waiting job within 10 minutes (`PC_RENDER_WAIT_MS`), when the PC's lease runs out while it is offline, or when the PC failed the job. The server tries a job at most 3 times (`server_attempts`); a retry only renders again and never makes a new voiceover.
+- **Screen:** the video list shows "Waiting for your PC…", "Rendering on your PC · 40%…" or "Rendering on the server…", and a **PC online / PC offline** badge. When the PC is offline, **Connect a PC** makes a one-time setup code (30 minutes).
+- **Network:** `worker.printwlove.com` already reaches the API through the tunnel and serves only `/api/render-worker/v1/*` (no Cloudflare Access there). Each call needs the worker's own enrolled token (stored with Windows DPAPI on the PC); every job call also needs the job's lease token, so a worker can read only the files of the job it holds.
+- **Without a PC worker configured** (tests, local dev) the service renders right after preparing, exactly as before.
+- **Build the PC installer (on Windows):** `pnpm install`, download a full FFmpeg build (gyan.dev "essentials": it has `drawtext` and `h264_nvenc`; `ffmpeg-static` has no `drawtext`), then `set RENDER_WORKER_FFMPEG_DIR=<its bin folder>` and `pnpm build:render-worker`. The build stops if that FFmpeg cannot draw captions. Output: `dist/KooleztCreativeFactoryRenderWorker-2.0.0-Setup.exe` (needs Inno Setup 6). The installer asks for the setup code, enrolls the PC, and can start the worker with Windows.
+- **On the PC** the worker runs at below-normal priority with all cores but two (`RENDER_WORKER_THREADS`), keeps a 10 GB download cache, and **P** / **R** / **Q** pause, resume or quit it.
+- Old desktop-render routes (`/api/render-worker/v1/jobs/*`) were removed in the October rebuild; worker 2.0.0 only takes plan videos. Code: `apps/render-worker/src/*`, `apps/api/src/plan-render-routes.ts`, `packages/infrastructure/src/plan-render.ts`, `WinnerVideoService.renderVideo` / `routeRender`. Tests: `tests/pc-render-worker.test.ts` (includes a real render through the HTTP routes) and "rendering on the PC" in `tests/winner-videos.test.ts`.
+
 ### Deploy (the user runs these; restart needs their sudo password)
 Run one command at a time and check each marker before the next:
 ```bash
@@ -61,7 +73,7 @@ sudo systemctl restart koolezt-creative-api koolezt-creative-worker && echo DEPL
 - Health check: `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3100/health` should print `200`. Production sets `APP_PORT=3100`; port 3000 is only the local-development default.
 
 ### Tests (state on 2026-12-08)
-- `pnpm typecheck` and `pnpm test` pass (316 tests on `claude/motion-pack`; the 24 skipped are opt-in paid/integration tests).
+- `pnpm typecheck` and `pnpm test` pass (326 tests on `claude/pc-render-worker`; the 24 skipped are opt-in paid/integration tests).
 - The caption-render tests in `tests/winner-videos.test.ts` need an FFmpeg with the `drawtext` filter. The FFmpeg bundled in `ffmpeg-static` has none, so `tests/support/ffmpeg.ts` picks, in order: `FFMPEG_PATH`, a system FFmpeg with `drawtext` (`/usr/bin`, `/usr/local/bin`, `/opt/homebrew/bin`), then `ffmpeg-static`. The VPS finds `/usr/bin/ffmpeg` (6.1) on its own; production renders with that same FFmpeg.
 - On the owner's Mac, a full static FFmpeg 9.1 from evermeet.cx is at `~/.local/ffmpeg/ffmpeg`. Run tests there with `FFMPEG_PATH=$HOME/.local/ffmpeg/ffmpeg pnpm test`. (evermeet's `getrelease` download API was removed in 2026; use the direct `ffmpeg-<version>.zip` link from https://evermeet.cx/ffmpeg/.)
 - The caption font is chosen per platform: DejaVu Sans Bold on Linux, Arial Bold on Windows, and Arial Bold (`/System/Library/Fonts/Supplemental/Arial Bold.ttf`) on macOS, so render tests can run on a Mac.
@@ -129,6 +141,8 @@ Phase 1 final composition uses the private Windows desktop render worker describ
 Voice approval remains in `VOICE_REVIEW`; it never starts a render or completes the editor handoff. After the explicit editor-complete action, the owner separately chooses **Render Final Video**. Every attempt snapshots the accepted scenes, accepted voice, checksums, timing, overlays, CTA, and output target. Fake renders remain labelled **TEST RENDER — NOT PRODUCTION OUTPUT** and cannot be published to READY.
 
 ## Windows desktop render worker
+
+> **Superseded (2026-12-08):** the current worker (2.0.0) renders plan videos; see "PC render worker" at the top. The text below describes the Phase 1 design.
 
 The VPS remains the only workflow authority. A desktop worker has no PostgreSQL, Redis, OpenAI, AWS, or administrator credentials. It authenticates only to `/api/render-worker/v1`, claims one immutable job under a renewable five-minute lease, downloads only assets in that job's checksum-bound manifest, renders locally, uploads the result, and lets the VPS repeat ffprobe QA before `FINAL_REVIEW`. An offline PC leaves the job safely in `WAITING`; an expired claim can be reclaimed without creating another composition attempt.
 

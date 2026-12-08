@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { hostname } from "node:os";
+import { availableParallelism, hostname } from "node:os";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -111,7 +111,7 @@ async function readWorkerToken(): Promise<string> {
 }
 
 const PRODUCTION_WORKER_URL = "https://worker.printwlove.com/";
-export const RENDER_WORKER_VERSION = "1.2.4";
+export const RENDER_WORKER_VERSION = "2.0.0";
 
 function validatedServerUrl(serverUrl: string): URL {
   const parsed = new URL(serverUrl);
@@ -179,6 +179,8 @@ export async function loadWorkerConfig(): Promise<WorkerConfig> {
     dataRoot: root(),
     cacheMaxBytes: Number(process.env.RENDER_WORKER_CACHE_MAX_BYTES ?? 10 * 1024 * 1024 * 1024),
     fontPath: process.env.RENDER_WORKER_FONT_PATH ?? DEFAULT_RENDER_FONT_PATH,
+    // FFmpeg threads for one video; the PC stays usable because the worker runs at below-normal priority.
+    threads: Math.max(1, Math.min(32, Number(process.env.RENDER_WORKER_THREADS ?? Math.max(2, availableParallelism() - 2)) || 2)),
     ...(preferredEncoder ? { preferredEncoder } : {})
   };
 }

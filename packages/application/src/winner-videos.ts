@@ -1,18 +1,14 @@
-import { randomUUID } from "node:crypto";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { loadavg, tmpdir } from "node:os";
-import { join } from "node:path";
-import { DomainError, HOOK_TYPES, META_CTA_BUTTONS, MUSIC_MOODS, REVIEW_CHECKS, sceneImagePrompt, VIDEO_CAPTION_STYLES, VIDEO_FORMATS, VIDEO_PLAN_MOTIONS, VIDEO_PLAN_STYLES, VIDEO_TRANSITIONS, VOICE_NAMES } from "@koolezt/domain";
-import type { CreativeBrief, CreativeDnaTranscriber, MetaAdCopy, CreativeDnaRepository, CreativeProvider, FactoryRepository, SceneImageProvider, StorageProvider, VideoCaptionStyle, VideoPlan, VideoPlanInput, VideoPlanMotion, VideoPlanScene, VideoPlanStyle, VideoTransition, VoiceProvider, WinnerJob, WinnerJobRepository, WinnerVideo, WinnerVideoBatch, WinnerVideoRepository } from "@koolezt/domain";
+import { extname, join } from "node:path";
+import { DomainError, HOOK_TYPES, planRenderFiles, recipeToRenderInput, SERVER_RENDER_WORKER_ID, META_CTA_BUTTONS, MUSIC_MOODS, REVIEW_CHECKS, sceneImagePrompt, VIDEO_CAPTION_STYLES, VIDEO_FORMATS, VIDEO_PLAN_MOTIONS, VIDEO_PLAN_STYLES, VIDEO_TRANSITIONS, VOICE_NAMES } from "@koolezt/domain";
+import type { GeneratedAsset, PlanRenderFile, PlanRenderJob, PlanRenderJobStore, PlanRenderRecipe, PlanRenderRecipeScene, RecipeRenderInput, CreativeBrief, CreativeDnaTranscriber, MetaAdCopy, CreativeDnaRepository, CreativeProvider, FactoryRepository, SceneImageProvider, StorageProvider, VideoPlan, VideoPlanInput, VideoPlanScene, VideoPlanStyle, VoiceProvider, WinnerJob, WinnerJobRepository, WinnerVideo, WinnerVideoBatch, WinnerVideoRepository } from "@koolezt/domain";
 
 /** The renderer the service needs; implemented by PlanVideoRenderer in @koolezt/media. */
 export interface VideoRenderer {
   probe(path: string): Promise<Readonly<{ width?: number; height?: number; durationMs?: number }>>;
-  render(input: Readonly<{
-    scenes: readonly Readonly<{ photoPath: string; photoWidth: number; photoHeight: number; motion: VideoPlanMotion; caption: string; durationMs: number; fullFrame?: boolean; transition?: VideoTransition; clip?: Readonly<{ startMs: number }> }>[];
-    hookText: string; ctaText: string; voicePath: string; voiceDurationMs: number; targetDurationMs: number; style?: VideoPlanStyle;
-    captionStyle?: VideoCaptionStyle; musicPath?: string;
-  }>): Promise<Readonly<{ bytes: Uint8Array; durationMs: number }>>;
+  render(input: RecipeRenderInput): Promise<Readonly<{ bytes: Uint8Array; durationMs: number }>>;
   /** Joins audio files one after another with a short pause between them; returns the joined file's path. */
   joinAudio?(paths: readonly string[], outputPath: string): Promise<string>;
 }
@@ -21,6 +17,13 @@ export type JobOutcome = Readonly<{ status: "COMPLETED" | "FAILED" | "PENDING"; 
 
 const MAX_PHOTOS = 12;
 const MAX_RENDER_ATTEMPTS = 4;
+/** Tries the server makes at one prepared render (as the backup for the PC), counted on the render job itself. */
+const MAX_SERVER_RENDER_ATTEMPTS = 3;
+/** How often a queued video checks on a render the PC holds or may take. */
+const RENDER_POLL_MS = 15_000;
+/** The server's lease on a render it runs itself: longer than the renderer's own 10-minute limit. */
+const SERVER_RENDER_LEASE_MS = 30 * 60_000;
+const fileOf = (asset: GeneratedAsset, extension: string): PlanRenderFile => ({ storageKey: asset.storageKey, sha256: asset.sha256, extension, byteSize: asset.byteSize });
 const NUMBER_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
 const spokenWords = (value: string) => value.toLowerCase().replace(/[’']/g, "").split(/[^\p{L}\p{N}]+/u).filter(Boolean)
   .map((word) => NUMBER_WORDS.includes(word) ? String(NUMBER_WORDS.indexOf(word)) : word);
@@ -220,6 +223,12 @@ export class WinnerVideoService {
     /** Folder with one subfolder per music mood (upbeat, warm, emotional, calm) holding licensed tracks; videos have no music without it. */
     musicRoot?: string;
     voiceProfileId?: string; maxLoadAverage?: number; loadAverage?: () => number; now?: () => Date; id?: () => string;
+    /**
+     * Render jobs for a PC render worker. Without it every video is rendered here, right after its voiceover is made.
+     * With it, a prepared video waits for the PC; the server renders it instead when no PC is online, when the PC has not
+     * taken it within pcWaitMs, or when the PC failed it.
+     */
+    planRenders?: PlanRenderJobStore; desktopWorkerOnline?: () => Promise<boolean>; pcWaitMs?: number;
   }>) {}
 
   private now() { return (this.d.now ?? (() => new Date()))().toISOString(); }
@@ -572,11 +581,125 @@ export class WinnerVideoService {
   async renderVideo(job: WinnerJob): Promise<JobOutcome> {
     const video = await this.d.videos.getVideo(job.targetId);
     if (video.status === "READY") return { status: "COMPLETED" };
-    // Rendering is CPU heavy; when the server is busy (for example the Art Generator), wait and try again.
-    const load = (this.d.loadAverage ?? (() => loadavg()[0] ?? 0))();
-    if (load > (this.d.maxLoadAverage ?? 2.5)) return { status: "PENDING", lastError: `Server busy (load ${load.toFixed(2)}); waiting.`, nextAttemptAt: new Date(Date.now() + 60_000).toISOString() };
-    const batch = await this.d.videos.getBatch(video.batchId);
+    const planRenders = this.d.planRenders;
+    const operationKey = `plan:${job.operationKey}`;
+    const prepared = planRenders ? await planRenders.findByOperationKey(operationKey) : undefined;
+    if (prepared) return this.routeRender(video, prepared);
+    // Without a PC worker the whole render runs here, so it waits for a quiet server before the voiceover is made.
+    if (!planRenders) { const busy = this.serverBusy(); if (busy) return busy; }
     await this.d.videos.updateVideo({ ...video, status: "RENDERING", updatedAt: this.now() });
+    let recipe: PlanRenderRecipe;
+    try {
+      recipe = await this.prepareRecipe(video, job);
+    } catch (error) {
+      return this.renderFailed(video, error, job.attempts >= MAX_RENDER_ATTEMPTS, 30_000 * job.attempts);
+    }
+    if (!planRenders) {
+      try {
+        const output = await this.renderHere(recipe, `winner-videos/${video.batchId}/${video.id}.mp4`, video);
+        await this.d.videos.updateVideo({ ...video, status: "READY", outputAssetId: output.asset.id, durationMs: output.durationMs, updatedAt: this.now() });
+        return { status: "COMPLETED" };
+      } catch (error) {
+        return this.renderFailed(video, error, job.attempts >= MAX_RENDER_ATTEMPTS, 30_000 * job.attempts);
+      }
+    }
+    // The voiceover is made and stored once; from here on a retry only renders again.
+    return this.routeRender(video, await planRenders.ensure({ videoId: video.id, operationKey, recipe }));
+  }
+
+  /** Server too busy to render (for example the Art Generator is running): try again in a minute. */
+  private serverBusy(): JobOutcome | undefined {
+    const load = (this.d.loadAverage ?? (() => loadavg()[0] ?? 0))();
+    return load > (this.d.maxLoadAverage ?? 2.5) ? { status: "PENDING", lastError: `Server busy (load ${load.toFixed(2)}); waiting.`, nextAttemptAt: new Date(Date.now() + 60_000).toISOString() } : undefined;
+  }
+
+  private async renderFailed(video: WinnerVideo, error: unknown, outOfTries: boolean, retryInMs: number): Promise<JobOutcome> {
+    const message = error instanceof Error ? error.message : "Rendering failed.";
+    const giveUp = error instanceof DomainError || outOfTries;
+    const current = await this.d.videos.getVideo(video.id).catch(() => video);
+    await this.d.videos.updateVideo({ ...current, status: giveUp ? "FAILED" : "QUEUED", ...(giveUp ? { failureMessage: message.slice(0, 500) } : {}), updatedAt: this.now() });
+    return giveUp ? { status: "FAILED", lastError: message } : { status: "PENDING", lastError: message, nextAttemptAt: new Date(Date.now() + Math.max(30_000, retryInMs)).toISOString() };
+  }
+
+  /** Decides who renders a prepared video: wait for the PC, or render it here as the backup. */
+  private async routeRender(video: WinnerVideo, planJob: PlanRenderJob): Promise<JobOutcome> {
+    const wait = (lastError: string): JobOutcome => ({ status: "PENDING", lastError, nextAttemptAt: new Date(Date.now() + RENDER_POLL_MS).toISOString() });
+    if (planJob.state === "SUCCEEDED" && planJob.outputAssetId) {
+      const current = await this.d.videos.getVideo(video.id);
+      const { failureMessage: _f, ...rest } = current;
+      void _f;
+      await this.d.videos.updateVideo({ ...rest, status: "READY", outputAssetId: planJob.outputAssetId, ...(planJob.outputDurationMs ? { durationMs: planJob.outputDurationMs } : {}), updatedAt: this.now() });
+      return { status: "COMPLETED" };
+    }
+    const byServer = planJob.workerId === SERVER_RENDER_WORKER_ID;
+    if (planJob.state === "FAILED") {
+      if (byServer || planJob.serverAttempts >= MAX_SERVER_RENDER_ATTEMPTS) return this.renderFailed(video, new DomainError("VIDEO_RENDER_FAILED", planJob.failureMessage ?? "Rendering failed."), true, 0);
+      return this.renderOnServer(video, planJob);
+    }
+    if (planJob.state === "WAITING") {
+      const online = this.d.desktopWorkerOnline ? await this.d.desktopWorkerOnline().catch(() => false) : false;
+      const waitedMs = Date.parse(this.now()) - Date.parse(planJob.createdAt);
+      return online && waitedMs < (this.d.pcWaitMs ?? 10 * 60_000) ? wait("Waiting for the PC to render.") : this.renderOnServer(video, planJob);
+    }
+    // Claimed: the server's own claim here means its render was cut off (a restart); a PC whose lease ran out has gone away.
+    const leaseOver = !planJob.leaseExpiresAt || Date.parse(planJob.leaseExpiresAt) < Date.parse(this.now());
+    if (byServer) return this.renderOnServer(video, planJob);
+    if (leaseOver) {
+      const online = this.d.desktopWorkerOnline ? await this.d.desktopWorkerOnline().catch(() => false) : false;
+      return online ? wait("The PC stopped answering; waiting for it to pick the video up again.") : this.renderOnServer(video, planJob);
+    }
+    return wait(`Rendering on the PC${planJob.progressPercent !== undefined ? ` (${planJob.progressPercent}%)` : ""}.`);
+  }
+
+  /** The backup: renders a prepared video on this server at low priority. */
+  private async renderOnServer(video: WinnerVideo, planJob: PlanRenderJob): Promise<JobOutcome> {
+    const planRenders = this.d.planRenders!;
+    const busy = this.serverBusy();
+    if (busy) return busy;
+    const claim = await planRenders.claimForServer(planJob.id, SERVER_RENDER_LEASE_MS);
+    // Someone else (the PC) took it in the meantime.
+    if (!claim) return { status: "PENDING", lastError: "Rendering on the PC.", nextAttemptAt: new Date(Date.now() + RENDER_POLL_MS).toISOString() };
+    const { job, leaseToken } = claim;
+    await this.d.videos.updateVideo({ ...(await this.d.videos.getVideo(video.id)), status: "RENDERING", updatedAt: this.now() });
+    try {
+      await planRenders.progress(job.id, SERVER_RENDER_WORKER_ID, leaseToken, "Rendering on the server");
+      const output = await this.renderHere(job.recipe, `winner-videos/${video.batchId}/${video.id}-${job.id.slice(0, 8)}-${job.serverAttempts}.mp4`, video);
+      await planRenders.succeed(job.id, SERVER_RENDER_WORKER_ID, leaseToken, { assetId: output.asset.id, sha256: output.asset.sha256, durationMs: output.durationMs });
+      return this.routeRender(video, await planRenders.get(job.id));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Rendering failed.";
+      const outOfTries = job.serverAttempts >= MAX_SERVER_RENDER_ATTEMPTS;
+      if (error instanceof DomainError || outOfTries) await planRenders.fail(job.id, SERVER_RENDER_WORKER_ID, leaseToken, error instanceof DomainError ? error.code : "VIDEO_RENDER_FAILED", message).catch(() => undefined);
+      else await planRenders.release(job.id, SERVER_RENDER_WORKER_ID, leaseToken, message).catch(() => undefined);
+      return this.renderFailed(video, error, outOfTries, 30_000 * job.serverAttempts);
+    }
+  }
+
+  /** Renders a recipe on this machine from its stored files and stores the MP4. */
+  private async renderHere(recipe: PlanRenderRecipe, key: string, video: WinnerVideo): Promise<Readonly<{ asset: GeneratedAsset; durationMs: number }>> {
+    const root = await mkdtemp(join(tmpdir(), "koolezt-video-render-"));
+    try {
+      const paths: Record<string, string> = {};
+      for (const file of planRenderFiles(recipe)) {
+        const path = join(root, `${file.sha256}.${file.extension}`);
+        await writeFile(path, await this.d.storage.read(file.storageKey));
+        paths[file.sha256] = path;
+      }
+      const rendered = await this.d.renderer.render(recipeToRenderInput(recipe, paths));
+      const batch = await this.d.videos.getBatch(video.batchId);
+      const asset = await this.d.storage.put(key, { bytes: rendered.bytes, mimeType: "video/mp4", extension: "mp4", metadata: { projectId: batch.productId, purpose: "WINNER_VIDEO", originalFilename: `${recipe.title.slice(0, 80)}.mp4` } });
+      return { asset, durationMs: rendered.durationMs };
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  /**
+   * Makes the voiceover (the paid step, once per render job) and stores it with the music, then lists every scene's
+   * stored file and size: everything a renderer anywhere needs.
+   */
+  private async prepareRecipe(video: WinnerVideo, job: WinnerJob): Promise<PlanRenderRecipe> {
+    const batch = await this.d.videos.getBatch(video.batchId);
     const root = await mkdtemp(join(tmpdir(), "koolezt-video-job-"));
     try {
       const { product } = await this.productPhotos(batch.productId);
@@ -585,6 +708,8 @@ export class WinnerVideoService {
       const voiceResult = await this.d.voice.getStatus(submission.providerTaskId);
       if (voiceResult.state !== "SUCCEEDED") throw new DomainError("VIDEO_VOICE_FAILED", voiceResult.state === "FAILED" ? voiceResult.message : "The voiceover is not ready.");
       let voiceFile = `${voicePath}.${voiceResult.result.extension}`;
+      let voiceExtension = voiceResult.result.extension;
+      let voiceMime = voiceResult.result.mimeType;
       await writeFile(voiceFile, voiceResult.result.bytes);
       const ending = await this.skippedEnding(video.plan.voiceover, voiceResult.result);
       if (ending && this.d.renderer.joinAudio) {
@@ -595,39 +720,45 @@ export class WinnerVideoService {
           const extraFile = join(root, `voice-ending.${extraResult.result.extension}`);
           await writeFile(extraFile, extraResult.result.bytes);
           voiceFile = await this.d.renderer.joinAudio([voiceFile, extraFile], join(root, "voice-full.wav"));
+          voiceExtension = "wav";
+          voiceMime = "audio/wav";
           console.log("voiceover ending was skipped by the voice model; added it back", { videoId: video.id, words: ending.split(/\s+/).length });
         }
       }
       const voiceDurationMs = (await this.d.renderer.probe(voiceFile)).durationMs ?? 0;
-      const scenes = [];
+      const folder = `winner-videos/${batch.id}/${video.id}/${job.id}`;
+      const metadata = { projectId: batch.productId, purpose: "WINNER_VIDEO_SOURCE" };
+      const voiceAsset = await this.d.storage.put(`${folder}/voice.${voiceExtension}`, { bytes: new Uint8Array(await readFile(voiceFile)), mimeType: voiceMime, extension: voiceExtension, metadata });
+      const musicPath = await this.musicFor(video);
+      const musicExtension = musicPath ? (extname(musicPath).slice(1).toLowerCase() || "mp3") : "";
+      const musicAsset = musicPath ? await this.d.storage.put(`${folder}/music.${musicExtension}`, { bytes: new Uint8Array(await readFile(musicPath)), mimeType: musicExtension === "wav" ? "audio/wav" : musicExtension === "m4a" || musicExtension === "aac" ? "audio/aac" : musicExtension === "ogg" ? "audio/ogg" : "audio/mpeg", extension: musicExtension, metadata }) : undefined;
+      const scenes: PlanRenderRecipeScene[] = [];
       for (const [index, scene] of video.plan.scenes.entries()) {
+        const common = { motion: scene.motion, caption: scene.caption, durationMs: scene.durationMs, ...(scene.transition ? { transition: scene.transition } : {}) };
         // An uploaded clip wins, then a finished AI scene image (both full frame); otherwise the product photo sits on its blurred copy.
         if (scene.sceneVideoAssetId) {
           const clip = await this.d.storage.getAsset(scene.sceneVideoAssetId);
-          const clipPath = join(root, `clip-${index}.${clip.mimeType.includes("webm") ? "webm" : clip.mimeType.includes("quicktime") ? "mov" : "mp4"}`);
-          await writeFile(clipPath, await this.d.storage.read(clip.storageKey));
-          scenes.push({ photoPath: clipPath, photoWidth: 1080, photoHeight: 1920, motion: scene.motion, caption: scene.caption, durationMs: scene.durationMs, fullFrame: true, clip: { startMs: scene.videoStartMs ?? 0 }, ...(scene.transition ? { transition: scene.transition } : {}) });
+          const extension = clip.mimeType.includes("webm") ? "webm" : clip.mimeType.includes("quicktime") ? "mov" : "mp4";
+          scenes.push({ ...common, file: fileOf(clip, extension), width: 1080, height: 1920, fullFrame: true, clipStartMs: scene.videoStartMs ?? 0 });
           continue;
         }
         const sceneImage = scene.sceneImageAssetId && scene.imageStatus === "READY" ? await this.d.storage.getAsset(scene.sceneImageAssetId) : undefined;
-        const asset = sceneImage ?? product.assets.find((item) => item.id === scene.photoAssetId);
-        if (!asset) throw new DomainError("VIDEO_PHOTO_MISSING", "A product photo used by this plan was removed. Choose another photo with Edit.");
-        const photoPath = join(root, `photo-${index}.${asset.mimeType.split("/")[1] ?? "jpg"}`);
-        await writeFile(photoPath, await this.d.storage.read(asset.storageKey));
+        const photo = sceneImage ?? product.assets.find((item) => item.id === scene.photoAssetId);
+        if (!photo) throw new DomainError("VIDEO_PHOTO_MISSING", "A product photo used by this plan was removed. Choose another photo with Edit.");
+        const extension = photo.mimeType.split("/")[1] ?? "jpg";
+        const bytes = await this.d.storage.read(photo.storageKey);
+        const photoPath = join(root, `photo-${index}.${extension}`);
+        await writeFile(photoPath, bytes);
         const size = await this.d.renderer.probe(photoPath);
-        scenes.push({ photoPath, photoWidth: size.width ?? 1080, photoHeight: size.height ?? 1080, motion: scene.motion, caption: scene.caption, durationMs: scene.durationMs, ...(sceneImage ? { fullFrame: true } : {}), ...(scene.transition ? { transition: scene.transition } : {}),
+        // Product photos are not always catalogued media, so their checksum is taken from the bytes themselves.
+        const file: PlanRenderFile = { storageKey: photo.storageKey, sha256: createHash("sha256").update(bytes).digest("hex"), extension, byteSize: bytes.byteLength };
+        scenes.push({ ...common, file, width: size.width ?? 1080, height: size.height ?? 1080, ...(sceneImage ? { fullFrame: true } : {}),
           ...(scene.focusX !== undefined && scene.focusY !== undefined ? { focusX: scene.focusX, focusY: scene.focusY } : {}), ...(scene.punch ? { punch: true } : {}) });
       }
-      const musicPath = await this.musicFor(video);
-      const rendered = await this.d.renderer.render({ scenes, hookText: video.plan.hookText, ctaText: video.plan.ctaText, voicePath: voiceFile, voiceDurationMs, targetDurationMs: batch.targetDurationMs, style: video.plan.style ?? "PHOTO_MOTION", ...(video.plan.captionStyle ? { captionStyle: video.plan.captionStyle } : {}), ...(musicPath ? { musicPath } : {}) });
-      const asset = await this.d.storage.put(`winner-videos/${batch.id}/${video.id}.mp4`, { bytes: rendered.bytes, mimeType: "video/mp4", extension: "mp4", metadata: { projectId: batch.productId, purpose: "WINNER_VIDEO", originalFilename: `${video.plan.title.slice(0, 80)}.mp4` } });
-      await this.d.videos.updateVideo({ ...video, status: "READY", outputAssetId: asset.id, durationMs: rendered.durationMs, updatedAt: this.now() });
-      return { status: "COMPLETED" };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Rendering failed.";
-      const giveUp = error instanceof DomainError || job.attempts >= MAX_RENDER_ATTEMPTS;
-      await this.d.videos.updateVideo({ ...video, status: giveUp ? "FAILED" : "QUEUED", ...(giveUp ? { failureMessage: message.slice(0, 500) } : {}), updatedAt: this.now() });
-      return giveUp ? { status: "FAILED", lastError: message } : { status: "PENDING", lastError: message, nextAttemptAt: new Date(Date.now() + 30_000 * job.attempts).toISOString() };
+      return {
+        version: 1, title: video.plan.title, scenes, voice: { file: fileOf(voiceAsset, voiceExtension), durationMs: voiceDurationMs }, ...(musicAsset ? { music: { file: fileOf(musicAsset, musicExtension) } } : {}),
+        hookText: video.plan.hookText, ctaText: video.plan.ctaText, targetDurationMs: batch.targetDurationMs, style: video.plan.style ?? "PHOTO_MOTION", ...(video.plan.captionStyle ? { captionStyle: video.plan.captionStyle } : {})
+      };
     } finally {
       await rm(root, { recursive: true, force: true });
     }

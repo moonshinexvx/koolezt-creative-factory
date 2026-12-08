@@ -17,8 +17,6 @@
     "start:render-worker": "tsx apps/render-worker/src/index.ts",
     "build:render-worker": "tsx scripts/build-render-worker.ts",
     "test:render-worker-sea": "tsx scripts/test-render-worker-sea.ts",
-    "test:render-worker-fixture": "tsx scripts/render-worker-fixture.ts",
-    "test:variant-motion-fixture": "tsx scripts/variant-motion-fixture.ts",
     "smoke:production": "tsx scripts/production-smoke.ts",
     "db:migrate": "tsx scripts/migrate.ts",
     "db:migrate:dry-run": "tsx scripts/migration-dry-run.ts",

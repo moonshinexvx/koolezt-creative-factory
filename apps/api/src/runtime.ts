@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { PublisherClient } from "./publisher.js";
 import { AdResearchService, CompositionProviderRegistry, landingImage, CreativeDnaService, CreativeFactoryService, CreativeStrategyService, isMetaVideoUrl, MetaWinnerService, StoreProductImporter, VideoProviderRegistry, WinnerJobRunner, WinnerVideoService } from "@koolezt/application";
 import { DomainError } from "@koolezt/domain";
-import { DesktopCompositionProvider, PostgresAdResearchStore, PostgresCreativeDnaStore, PostgresWinnerJobStore, PostgresWinnerVideoStore, PostgresCreativeStrategyStore, PostgresDesktopRenderJobStore, PostgresDurableMediaAssetCatalog, PostgresExternalMediaStagingStore, PostgresFactoryRepository, PostgresMediaAssetCatalog, PostgresRenderWorkerIdentityStore, PostgresProjectArchiveStore, PostgresVariantCreativePackageStore, PostgresVariantFactoryStore, createPostgresPool } from "@koolezt/infrastructure";
+import { DesktopCompositionProvider, PostgresAdResearchStore, PostgresCreativeDnaStore, PostgresWinnerJobStore, PostgresWinnerVideoStore, PostgresCreativeStrategyStore, PostgresDesktopRenderJobStore, PostgresDurableMediaAssetCatalog, PostgresPlanRenderJobStore, PostgresExternalMediaStagingStore, PostgresFactoryRepository, PostgresMediaAssetCatalog, PostgresRenderWorkerIdentityStore, PostgresProjectArchiveStore, PostgresVariantCreativePackageStore, PostgresVariantFactoryStore, createPostgresPool } from "@koolezt/infrastructure";
 import { CloudflareAccessVerifier } from "./browser-auth.js";
 import { PlanVideoRenderer, DurableReadyPublisher, FakeExternalMediaDeliveryProvider, FfmpegCreativeDnaPreprocessor, FfprobeMediaInspector, HybridDurableMediaStore, InlineCompositionOutputIngestor, LocalReadyPublisher, LocalStorageProvider, S3DurableMediaStore, S3ExternalMediaDeliveryProvider, StorageBackedMediaInspector } from "@koolezt/media";
 import { ClaudeAdResearchAnalyst, ClaudeCreativeProvider, GoogleSheetsReader, CreatomateCompositionProvider, HttpMetaAdsGateway, OpenAIAudioTranscriber, CreatomateOutputIngestor, ElevenLabsVoiceProvider, FakeCompositionProvider, OpenAISceneImageProvider, FakeCreativeProvider, FakeVideoGenerationProvider, FakeVoiceProvider, HttpCreatomateTransport, HttpKlingTransport, HttpSeedanceTransport, KlingOutputIngestor, KlingVideoGenerationProvider, OpenAICreativeProvider, OpenAIVoiceProvider, OPENAI_VOICE_DEFAULT_STYLE, RoutedVideoOutputIngestor, SeedanceOutputIngestor, SeedanceVideoGenerationProvider, UnavailableCompositionProvider, UnavailableVideoGenerationProvider } from "@koolezt/providers";
@@ -43,6 +43,9 @@ export function createRuntime(env = process.env) {
   const readyPublisher = durableMediaStore ? new DurableReadyPublisher(durableMediaStore) : new LocalReadyPublisher(readyRoot, storage);
   const desktopRenderJobs = new PostgresDesktopRenderJobStore(pool);
   const renderWorkerIdentities = new PostgresRenderWorkerIdentityStore(pool);
+  const planRenders = new PostgresPlanRenderJobStore(pool);
+  // A PC render worker counts as online when it has checked in within the last 2 minutes (it does every few seconds, and while rendering).
+  const desktopWorkerOnline = async () => (await renderWorkerIdentities.list()).some((worker) => !worker.revokedAt && worker.capabilities.includes("plan-video-v1") && worker.lastSeenAt !== undefined && Date.now() - Date.parse(worker.lastSeenAt) < 120_000);
   const variantFactory = new PostgresVariantFactoryStore(pool);
   const variantPackages = new PostgresVariantCreativePackageStore(pool);
   const projectArchive = new PostgresProjectArchiveStore(pool);
@@ -169,11 +172,12 @@ export function createRuntime(env = process.env) {
   const metaWinners = env.META_ADS_ACCESS_TOKEN && env.META_AD_ACCOUNT_IDS
     ? new MetaWinnerService({ gateway: new HttpMetaAdsGateway({ accessToken: env.META_ADS_ACCESS_TOKEN, accountIds: env.META_AD_ACCOUNT_IDS.split(","), apiVersion: env.META_GRAPH_API_VERSION ?? "v24.0" }), dna: creativeDnaService, repository: creativeDna, storage, downloadVideo: downloadMetaVideo })
     : undefined;
-  // Videos are voiced with the configured voice and rendered on this server at the lowest priority, two threads at most.
+  // Videos are voiced here, then rendered by the PC render worker when it is online; otherwise on this server at the lowest priority, two threads at most.
   const winnerVideos = new WinnerVideoService({ repository, dna: creativeDna, videos: winnerVideoStore, jobs: winnerJobs, provider: creativeProvider, voice: voiceProvider, storage,
     renderer: new PlanVideoRenderer({ ffmpegPath: env.FFMPEG_PATH ?? "ffmpeg", ffprobePath: env.FFPROBE_PATH ?? "ffprobe", threads: Number(env.VIDEO_RENDER_THREADS ?? "2") }),
     musicRoot: resolve(env.MUSIC_ROOT ?? "var/music"), ...(dnaTranscriber ? { transcriber: dnaTranscriber } : {}),
     voiceProfileId: env.OPENAI_VOICE_NAME ?? "marin", maxLoadAverage: Number(env.VIDEO_RENDER_MAX_LOAD ?? "2.5"),
+    planRenders, desktopWorkerOnline, pcWaitMs: Number(env.PC_RENDER_WAIT_MS ?? String(10 * 60_000)),
     ...(env.OPENAI_API_KEY ? { sceneImages: new OpenAISceneImageProvider({ apiKey: env.OPENAI_API_KEY, model: env.OPENAI_IMAGE_MODEL ?? "gpt-image-2", quality: env.OPENAI_IMAGE_QUALITY ?? "medium", size: env.OPENAI_IMAGE_SIZE ?? "1024x1536" }) } : {}) });
   const winnerJobRunner = new WinnerJobRunner({ jobs: winnerJobs, handlers: { ANALYZE_WINNER: (job) => creativeDnaService.runJob(job), WRITE_CREATIVE_BRIEF: (job) => winnerVideos.writeBrief(job), WRITE_VIDEO_PLANS: (job) => winnerVideos.writePlans(job), RENDER_VIDEO: (job) => winnerVideos.renderVideo(job), GENERATE_SCENE_IMAGES: (job) => winnerVideos.generateSceneImages(job) } });
   // Product import reads only the owner's own store (public Shopify product data); other hosts are refused.
@@ -211,6 +215,8 @@ export function createRuntime(env = process.env) {
     storage,
     desktopRenderJobs,
     renderWorkerIdentities,
+    planRenders,
+    desktopWorkerOnline,
     variantFactory,
     variantPackages,
     projectArchive,

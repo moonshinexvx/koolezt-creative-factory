@@ -441,6 +441,73 @@ export type WinnerVideo = Readonly<{
   id: string; batchId: string; ordinal: number; plan: VideoPlan; status: WinnerVideoStatus;
   outputAssetId?: string; durationMs?: number; failureMessage?: string; createdAt: string; updatedAt: string;
 }>;
+/** A stored media file a render needs, found by its storage key; the worker checks the bytes against sha256 after download. */
+export type PlanRenderFile = Readonly<{ storageKey: string; sha256: string; extension: string; byteSize: number }>;
+/** One scene of a render recipe: what the renderer needs, with media named by stored file instead of a local path. clipStartMs marks a video clip. */
+export type PlanRenderRecipeScene = Readonly<{
+  file: PlanRenderFile; width: number; height: number; motion: VideoPlanMotion; caption: string; durationMs: number;
+  fullFrame?: boolean; transition?: VideoTransition; clipStartMs?: number; focusX?: number; focusY?: number; punch?: boolean;
+}>;
+/** Everything needed to render one plan video anywhere (the VPS or a desktop worker), fixed once the paid voiceover is made. */
+export type PlanRenderRecipe = Readonly<{
+  version: 1; title: string; scenes: readonly PlanRenderRecipeScene[];
+  voice: Readonly<{ file: PlanRenderFile; durationMs: number }>; music?: Readonly<{ file: PlanRenderFile }>;
+  hookText: string; ctaText: string; targetDurationMs: number; style: VideoPlanStyle; captionStyle?: VideoCaptionStyle;
+}>;
+/** Every distinct file a recipe uses (scenes, voice, music), each once. */
+export function planRenderFiles(recipe: PlanRenderRecipe): readonly PlanRenderFile[] {
+  const all = [...recipe.scenes.map((scene) => scene.file), recipe.voice.file, ...(recipe.music ? [recipe.music.file] : [])];
+  return all.filter((file, index) => all.findIndex((other) => other.sha256 === file.sha256) === index);
+}
+/** What a plan video renderer takes, with every file as a path on this machine (PlanVideoRenderer in @koolezt/media). */
+export type RecipeRenderInput = Readonly<{
+  scenes: readonly Readonly<{ photoPath: string; photoWidth: number; photoHeight: number; motion: VideoPlanMotion; caption: string; durationMs: number; fullFrame?: boolean; transition?: VideoTransition; clip?: Readonly<{ startMs: number }>; focusX?: number; focusY?: number; punch?: boolean }>[];
+  hookText: string; ctaText: string; voicePath: string; voiceDurationMs: number; targetDurationMs: number; style?: VideoPlanStyle; captionStyle?: VideoCaptionStyle; musicPath?: string;
+}>;
+/** Turns a stored render recipe into renderer input, given where each of its files (by sha256) was saved on this machine. */
+export function recipeToRenderInput(recipe: PlanRenderRecipe, paths: Readonly<Record<string, string>>): RecipeRenderInput {
+  const path = (file: Readonly<{ sha256: string }>) => { const found = paths[file.sha256]; if (!found) throw new DomainError("PLAN_RENDER_MEDIA_MISSING", "A media file of this video was not downloaded."); return found; };
+  if (recipe.version !== 1) throw new DomainError("PLAN_RENDER_RECIPE_UNSUPPORTED", "This render needs a newer render worker.");
+  return {
+    scenes: recipe.scenes.map((scene) => ({
+      photoPath: path(scene.file), photoWidth: scene.width, photoHeight: scene.height, motion: scene.motion, caption: scene.caption, durationMs: scene.durationMs,
+      ...(scene.fullFrame ? { fullFrame: true } : {}), ...(scene.transition ? { transition: scene.transition } : {}), ...(scene.clipStartMs !== undefined ? { clip: { startMs: scene.clipStartMs } } : {}),
+      ...(scene.focusX !== undefined && scene.focusY !== undefined ? { focusX: scene.focusX, focusY: scene.focusY } : {}), ...(scene.punch ? { punch: true } : {})
+    })),
+    hookText: recipe.hookText, ctaText: recipe.ctaText, voicePath: path(recipe.voice.file), voiceDurationMs: recipe.voice.durationMs, targetDurationMs: recipe.targetDurationMs, style: recipe.style,
+    ...(recipe.captionStyle ? { captionStyle: recipe.captionStyle } : {}), ...(recipe.music ? { musicPath: path(recipe.music.file) } : {})
+  };
+}
+
+export type PlanRenderJobState = "WAITING" | "CLAIMED" | "RENDERING" | "UPLOADING" | "SUCCEEDED" | "FAILED";
+/** The worker id the VPS uses when it renders a job itself (the backup when no PC takes it). */
+export const SERVER_RENDER_WORKER_ID = "vps-server";
+export type PlanRenderJob = Readonly<{
+  id: string; videoId: string; operationKey: string; state: PlanRenderJobState; recipe: PlanRenderRecipe;
+  workerId?: string; leaseExpiresAt?: string; progressStage?: string; progressPercent?: number; encoder?: string;
+  outputUploadAssetId?: string; outputAssetId?: string; outputSha256?: string; outputDurationMs?: number;
+  failureCode?: string; failureMessage?: string; serverAttempts: number; createdAt: string; updatedAt: string;
+}>;
+export type PlanRenderClaim = Readonly<{ job: PlanRenderJob; leaseToken: string }>;
+/** Render jobs for plan videos. A lease token (only its hash is stored) proves which worker holds a job; an expired lease lets another worker take it. */
+export interface PlanRenderJobStore {
+  ensure(input: Readonly<{ videoId: string; operationKey: string; recipe: PlanRenderRecipe }>): Promise<PlanRenderJob>;
+  get(id: string): Promise<PlanRenderJob>;
+  findByOperationKey(operationKey: string): Promise<PlanRenderJob | undefined>;
+  latestForVideos(videoIds: readonly string[]): Promise<readonly PlanRenderJob[]>;
+  /** The oldest job that is waiting, or whose lease has run out; never one that succeeded or failed. */
+  claim(workerId: string, leaseMs: number): Promise<PlanRenderClaim | undefined>;
+  /** The server takes one job: waiting, lease run out, or failed on a worker. Counts a server attempt. */
+  claimForServer(id: string, leaseMs: number): Promise<PlanRenderClaim | undefined>;
+  authorize(id: string, workerId: string, leaseToken: string): Promise<PlanRenderJob>;
+  renew(id: string, workerId: string, leaseToken: string, leaseMs: number): Promise<PlanRenderJob>;
+  progress(id: string, workerId: string, leaseToken: string, stage: string, percent?: number, encoder?: string): Promise<PlanRenderJob>;
+  attachOutputUpload(id: string, workerId: string, leaseToken: string, assetId: string): Promise<PlanRenderJob>;
+  succeed(id: string, workerId: string, leaseToken: string, output: Readonly<{ assetId: string; sha256: string; durationMs: number }>): Promise<PlanRenderJob>;
+  fail(id: string, workerId: string, leaseToken: string, code: string, message: string): Promise<PlanRenderJob>;
+  /** Puts a server-held job back to waiting after a failed try that will be retried. */
+  release(id: string, workerId: string, leaseToken: string, message: string): Promise<PlanRenderJob>;
+}
 export interface WinnerVideoRepository {
   createBatch(batch: WinnerVideoBatch): Promise<void>;
   updateBatch(batch: WinnerVideoBatch): Promise<void>;

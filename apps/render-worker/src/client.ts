@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { RenderManifest, WorkerConfig } from "./types.js";
+import type { PlanJobFile, PlanJobManifest, WorkerConfig } from "./types.js";
 import { PROTOCOL_VERSION } from "./types.js";
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+type UploadTarget = { assetId?: string; url?: string; headers?: Record<string, string>; uploaded?: boolean };
+
+/** Talks to Creative Factory's worker API. The worker token never leaves for any other host (S3 uploads use a signed URL only). */
 export class RenderWorkerClient {
   constructor(private readonly config: WorkerConfig, private readonly fetchImpl: typeof fetch = fetch) {}
   private endpoint(path: string): URL { const base = new URL(this.config.serverUrl); const target = new URL(path, base); if (target.origin !== base.origin) throw new Error("Worker manifest attempted a cross-origin request."); return target; }
@@ -14,78 +17,86 @@ export class RenderWorkerClient {
     return target;
   }
   private headers(extra: Record<string, string> = {}) { return { authorization: `Bearer ${this.config.token}`, ...extra }; }
-  private async json(path: string, init: RequestInit): Promise<Response> {
-    const response = await this.fetchImpl(this.endpoint(path), { ...init, headers: { ...this.headers({ "content-type": "application/json" }), ...(init.headers ?? {}) }, signal: AbortSignal.timeout(30_000) });
-    if (!response.ok && response.status !== 204) throw new Error(`Worker API request failed with HTTP ${response.status}.`);
+  private async json(path: string, body: unknown, timeoutMs = 30_000): Promise<Response> {
+    const response = await this.fetchImpl(this.endpoint(path), { method: "POST", headers: this.headers({ "content-type": "application/json" }), body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs), redirect: "error" });
+    if (!response.ok && response.status !== 204) {
+      const failure = await response.json().catch(() => ({})) as { message?: string };
+      throw new Error(`Worker API request failed with HTTP ${response.status}${failure.message ? `: ${failure.message}` : "."}`);
+    }
     return response;
   }
-  async register(encoders: readonly string[], capabilities: readonly string[] = ["standard-render-v1"]): Promise<void> { await this.json("/api/render-worker/v1/register", { method: "POST", body: JSON.stringify({ workerId: this.config.workerId, workerVersion: this.config.workerVersion, protocolVersion: PROTOCOL_VERSION, encoders, capabilities }) }); }
-  async claim(encoders: readonly string[], capabilities: readonly string[] = ["standard-render-v1"]): Promise<RenderManifest | undefined> {
-    const response = await this.json("/api/render-worker/v1/jobs/claim", { method: "POST", body: JSON.stringify({ workerId: this.config.workerId, workerVersion: this.config.workerVersion, protocolVersion: PROTOCOL_VERSION, encoders, capabilities }) });
+  private identity(encoders: readonly string[], capabilities: readonly string[]) { return { workerId: this.config.workerId, workerVersion: this.config.workerVersion, protocolVersion: PROTOCOL_VERSION, encoders, capabilities }; }
+  private lease(job: PlanJobManifest) { return { workerId: this.config.workerId, leaseToken: job.leaseToken }; }
+
+  async register(encoders: readonly string[], capabilities: readonly string[]): Promise<void> { await this.json("/api/render-worker/v1/register", this.identity(encoders, capabilities)); }
+  async claim(encoders: readonly string[], capabilities: readonly string[]): Promise<PlanJobManifest | undefined> {
+    const response = await this.json("/api/render-worker/v1/plan-jobs/claim", this.identity(encoders, capabilities));
     if (response.status === 204) return undefined;
-    const manifest = await response.json() as RenderManifest;
-    if (manifest.protocolVersion !== PROTOCOL_VERSION) throw new Error(`Incompatible worker protocol ${manifest.protocolVersion}.`);
+    const manifest = await response.json() as PlanJobManifest;
+    if (manifest.protocolVersion !== PROTOCOL_VERSION) throw new Error(`Incompatible worker protocol ${String(manifest.protocolVersion)}.`);
     return manifest;
   }
-  async renew(job: RenderManifest): Promise<void> { await this.json(`/api/render-worker/v1/jobs/${job.jobId}/renew`, { method: "POST", body: JSON.stringify({ workerId: this.config.workerId, leaseToken: job.leaseToken }) }); }
-  async progress(job: RenderManifest, stage: string, percent?: number, encoder?: string): Promise<void> { await this.json(`/api/render-worker/v1/jobs/${job.jobId}/progress`, { method: "POST", body: JSON.stringify({ workerId: this.config.workerId, leaseToken: job.leaseToken, stage, ...(percent !== undefined ? { percent } : {}), ...(encoder ? { encoder } : {}) }) }); }
-  async download(job: RenderManifest, asset: Readonly<{ assetId?: string; downloadPath: string; downloadUrl?: string; sha256: string }>, destination: string): Promise<void> {
-    try { const existing = await readFile(destination); if (sha256(existing) === asset.sha256) return; } catch { /* cache miss */ }
-    const leaseHeaders = this.headers({ "x-render-worker-id": this.config.workerId, "x-render-lease-token": job.leaseToken });
-    let response = await this.fetchImpl(asset.downloadUrl ? this.directUrl(asset.downloadUrl) : this.endpoint(asset.downloadPath), {
-      ...(asset.downloadUrl ? {} : { headers: leaseHeaders }),
-      signal: AbortSignal.timeout(120_000),
-      redirect: "error"
-    });
-    if (asset.downloadUrl && (response.status === 401 || response.status === 403) && asset.assetId) {
-      const refresh = await this.json(`/api/render-worker/v1/jobs/${job.jobId}/assets/${asset.assetId}/reference`, { method: "GET", headers: leaseHeaders });
-      const renewed = await refresh.json() as { url: string };
-      response = await this.fetchImpl(this.directUrl(renewed.url), { signal: AbortSignal.timeout(120_000), redirect: "error" });
-    }
-    if (!response.ok) throw new Error(`Asset download failed with HTTP ${response.status}.`);
-    const bytes = new Uint8Array(await response.arrayBuffer()); if (sha256(bytes) !== asset.sha256) throw new Error("Downloaded asset checksum mismatch.");
-    await mkdir(dirname(destination), { recursive: true }); const temporary = `${destination}.tmp`; await writeFile(temporary, bytes); await rename(temporary, destination);
+  async renew(job: PlanJobManifest): Promise<void> { await this.json(`/api/render-worker/v1/plan-jobs/${job.jobId}/renew`, this.lease(job)); }
+  async progress(job: PlanJobManifest, stage: "Downloading" | "Preparing" | "Rendering" | "QA" | "Uploading", percent?: number, encoder?: string): Promise<void> {
+    await this.json(`/api/render-worker/v1/plan-jobs/${job.jobId}/progress`, { ...this.lease(job), stage, ...(percent !== undefined ? { percent } : {}), ...(encoder ? { encoder } : {}) });
   }
-  async upload(job: RenderManifest, outputPath: string): Promise<string> {
+  async fail(job: PlanJobManifest, code: string, message: string): Promise<void> { await this.json(`/api/render-worker/v1/plan-jobs/${job.jobId}/fail`, { ...this.lease(job), code, message: message.slice(0, 500) }); }
+
+  /** Downloads one file of the job into the cache (named by its checksum), unless a good copy is already there. */
+  async download(job: PlanJobManifest, file: PlanJobFile): Promise<string> {
+    const destination = this.cachePath(file.sha256);
+    try { const existing = await readFile(destination); if (sha256(existing) === file.sha256) return destination; } catch { /* not cached yet */ }
+    const response = await this.fetchImpl(this.endpoint(file.downloadPath), { headers: this.headers({ "x-render-worker-id": this.config.workerId, "x-render-lease-token": job.leaseToken }), signal: AbortSignal.timeout(300_000), redirect: "error" });
+    if (!response.ok) throw new Error(`File download failed with HTTP ${response.status}.`);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (sha256(bytes) !== file.sha256) throw new Error("Downloaded file checksum mismatch.");
+    await mkdir(dirname(destination), { recursive: true });
+    const temporary = `${destination}.tmp`;
+    await writeFile(temporary, bytes);
+    await rename(temporary, destination);
+    return destination;
+  }
+
+  /** Uploads the finished video: straight to S3 with a signed URL, or through the API when the server has no S3. The server then checks it. */
+  async upload(job: PlanJobManifest, outputPath: string): Promise<string> {
     const bytes = await readFile(outputPath);
     const checksum = sha256(bytes);
-    const authorizationBody = JSON.stringify({ workerId: this.config.workerId, leaseToken: job.leaseToken, sha256: checksum, byteSize: bytes.byteLength });
-    let authorization = await this.fetchImpl(this.endpoint(`/api/render-worker/v1/jobs/${job.jobId}/output/authorize`), {
-      method: "POST", headers: this.headers({ "content-type": "application/json" }), body: authorizationBody, signal: AbortSignal.timeout(30_000)
+    const authorize = async () => this.fetchImpl(this.endpoint(`/api/render-worker/v1/plan-jobs/${job.jobId}/output/authorize`), {
+      method: "POST", headers: this.headers({ "content-type": "application/json" }), body: JSON.stringify({ ...this.lease(job), sha256: checksum, byteSize: bytes.byteLength }), signal: AbortSignal.timeout(30_000), redirect: "error"
     });
+    let authorization = await authorize();
     if (authorization.status === 404) {
-      const form = new FormData(); form.append("workerId", this.config.workerId); form.append("leaseToken", job.leaseToken); form.append("sha256", checksum); form.append("file", new Blob([bytes], { type: "video/mp4" }), "render.mp4");
-      const legacy = await this.fetchImpl(this.endpoint(`/api/render-worker/v1/jobs/${job.jobId}/output`), { method: "POST", headers: this.headers(), body: form, signal: AbortSignal.timeout(180_000), redirect: "error" });
-      if (!legacy.ok) throw new Error(`Render upload failed with HTTP ${legacy.status}.`);
+      const form = new FormData();
+      form.append("workerId", this.config.workerId); form.append("leaseToken", job.leaseToken); form.append("sha256", checksum);
+      form.append("file", new Blob([bytes], { type: "video/mp4" }), "video.mp4");
+      const direct = await this.fetchImpl(this.endpoint(`/api/render-worker/v1/plan-jobs/${job.jobId}/output`), { method: "POST", headers: this.headers(), body: form, signal: AbortSignal.timeout(300_000), redirect: "error" });
+      if (!direct.ok) { const failure = await direct.json().catch(() => ({})) as { message?: string }; throw new Error(`Video upload failed with HTTP ${direct.status}${failure.message ? `: ${failure.message}` : "."}`); }
       return checksum;
     }
-    if (!authorization.ok) throw new Error(`Render upload authorization failed with HTTP ${authorization.status}.`);
-    let target = await authorization.json() as { assetId?: string; url?: string; headers?: Record<string, string>; reused?: boolean; uploaded?: boolean };
-    if (target.reused) return checksum;
-    if (!target.assetId) throw new Error("Render upload authorization returned an invalid target.");
-    let upload = target.uploaded ? new Response(null, { status: 200 }) : await this.fetchImpl(this.directUrl(target.url!), { method: "PUT", ...(target.headers ? { headers: target.headers } : {}), body: bytes, signal: AbortSignal.timeout(180_000), redirect: "error" });
+    if (!authorization.ok) throw new Error(`Video upload authorization failed with HTTP ${authorization.status}.`);
+    let target = await authorization.json() as UploadTarget;
+    if (!target.assetId) throw new Error("Video upload authorization returned an invalid target.");
+    const put = (value: UploadTarget) => this.fetchImpl(this.directUrl(value.url!), { method: "PUT", ...(value.headers ? { headers: value.headers } : {}), body: bytes, signal: AbortSignal.timeout(300_000), redirect: "error" });
+    let upload = target.uploaded ? new Response(null, { status: 200 }) : await put(target);
+    // A signed URL that ran out is signed again once; the video is never rendered twice for it.
     if (upload.status === 401 || upload.status === 403) {
-      authorization = await this.fetchImpl(this.endpoint(`/api/render-worker/v1/jobs/${job.jobId}/output/authorize`), {
-        method: "POST", headers: this.headers({ "content-type": "application/json" }), body: authorizationBody, signal: AbortSignal.timeout(30_000)
-      });
-      if (!authorization.ok) throw new Error(`Render upload authorization refresh failed with HTTP ${authorization.status}.`);
-      target = await authorization.json() as { assetId: string; url: string; headers?: Record<string, string> };
-      if (!target.assetId || !target.url) throw new Error("Render upload authorization refresh returned an invalid target.");
-      upload = await this.fetchImpl(this.directUrl(target.url), { method: "PUT", ...(target.headers ? { headers: target.headers } : {}), body: bytes, signal: AbortSignal.timeout(180_000), redirect: "error" });
+      authorization = await authorize();
+      if (!authorization.ok) throw new Error(`Video upload authorization refresh failed with HTTP ${authorization.status}.`);
+      target = await authorization.json() as UploadTarget;
+      if (!target.assetId) throw new Error("Video upload authorization refresh returned an invalid target.");
+      upload = target.uploaded ? new Response(null, { status: 200 }) : await put(target);
     }
-    if (!upload.ok) throw new Error(`Direct render upload failed with HTTP ${upload.status}.`);
-    const completion = await this.json(`/api/render-worker/v1/jobs/${job.jobId}/output/complete`, {
-      method: "POST", body: JSON.stringify({ workerId: this.config.workerId, leaseToken: job.leaseToken, assetId: target.assetId })
-    });
-    if (!completion.ok) throw new Error(`Render completion failed with HTTP ${completion.status}.`);
+    if (!upload.ok) throw new Error(`Direct video upload failed with HTTP ${upload.status}.`);
+    await this.json(`/api/render-worker/v1/plan-jobs/${job.jobId}/output/complete`, { ...this.lease(job), assetId: target.assetId }, 300_000);
     return checksum;
   }
-  async fail(job: RenderManifest, code: string, message: string): Promise<void> { await this.json(`/api/render-worker/v1/jobs/${job.jobId}/fail`, { method: "POST", body: JSON.stringify({ workerId: this.config.workerId, leaseToken: job.leaseToken, code, message: message.slice(0, 500) }) }); }
+
   cachePath(checksum: string) { return join(this.config.dataRoot, "cache", checksum); }
   jobPath(jobId: string) { return join(this.config.dataRoot, "jobs", jobId); }
-  async cacheSize(path: string): Promise<number> { return (await stat(path)).size; }
+  /** Keeps the download cache under its size limit, oldest files first. */
   async pruneCache(): Promise<void> {
-    const directory = join(this.config.dataRoot, "cache"); let names: string[];
+    const directory = join(this.config.dataRoot, "cache");
+    let names: string[];
     try { names = await readdir(directory); } catch { return; }
     const entries = await Promise.all(names.filter((name) => /^[a-f0-9]{64}$/.test(name)).map(async (name) => { const path = join(directory, name); const info = await stat(path); return { path, size: info.size, modified: info.mtimeMs }; }));
     let total = entries.reduce((sum, item) => sum + item.size, 0);

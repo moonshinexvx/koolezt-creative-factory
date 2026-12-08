@@ -10,7 +10,7 @@ const runtime = createRuntime();
 const pool = runtime.pool;
 const mediaRoot = resolve(process.env.WORKING_MEDIA_ROOT ?? "var/media");
 // Children before parents, so no foreign key blocks a delete.
-const tables = ["winner_jobs", "winner_videos", "winner_video_batches", "creative_meta_ad_links", "creative_winner_reports", "creative_dna_provider_operations", "creative_dna_revisions", "creative_references", "product_assets", "media_inspections", "music_assets"];
+const tables = ["winner_jobs", "plan_render_jobs", "winner_videos", "winner_video_batches", "creative_meta_ad_links", "creative_winner_reports", "creative_dna_provider_operations", "creative_dna_revisions", "creative_references", "product_assets", "media_inspections", "music_assets"];
 const count = async (table: string) => Number((await pool.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n);
 
 try {

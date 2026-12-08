@@ -6,8 +6,9 @@ import { z, ZodError } from "zod";
 import {  randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import {  productInput } from "@koolezt/contracts";
-import { DomainError, VIDEO_PLAN_STYLES } from "@koolezt/domain";
+import { DomainError, SERVER_RENDER_WORKER_ID, VIDEO_PLAN_STYLES } from "@koolezt/domain";
 import { createRuntime } from "./runtime.js";
+import { registerPlanRenderRoutes } from "./plan-render-routes.js";
 import type { BrowserIdentity } from "./browser-auth.js";
 
 type Runtime = ReturnType<typeof createRuntime>;
@@ -77,6 +78,7 @@ export function buildServer(runtime: Runtime = createRuntime()) {
     return reply.code(500).send({ error: "INTERNAL_ERROR", message: "The operation could not be completed." });
   });
   app.get("/health", async () => ({ ok: true, providers: "server-configured" }));
+  registerPlanRenderRoutes(app, runtime);
   app.get("/api/session", async (request) => ({ email: actor(request as unknown as AuthenticatedRequest), role: role(request as unknown as AuthenticatedRequest) ?? "DEVELOPMENT" }));
   app.get("/api/products", async () => runtime.service.listProducts());
   const normalizeProduct = (input: ReturnType<typeof productInput.parse>) => ({ name: input.name, slug: input.slug, description: input.description, claims: input.claims, defaultCta: input.defaultCta, ...(input.creativeNotes ? { creativeNotes: input.creativeNotes } : {}), ...(input.personalizationVisualAuthority ? { personalizationVisualAuthority: { status: input.personalizationVisualAuthority.status, immutableStructure: input.personalizationVisualAuthority.immutableStructure, authorizedPersonalizationFields: input.personalizationVisualAuthority.authorizedPersonalizationFields, ...(input.personalizationVisualAuthority.authorizedProductConfigurations ? { authorizedProductConfigurations: input.personalizationVisualAuthority.authorizedProductConfigurations } : {}) } } : {}), assets: input.assets.map((asset) => ({ ...asset, id: asset.id ?? randomUUID() })) });
@@ -127,7 +129,14 @@ export function buildServer(runtime: Runtime = createRuntime()) {
   const videoPlanRequestInput=z.object({productId:z.string().uuid().optional(),count:z.union([z.literal(3),z.literal(6),z.literal(12)]),durationSeconds:z.union([z.literal(15),z.literal(30)]).default(15),style:z.enum(VIDEO_PLAN_STYLES).default("PHOTO_MOTION")});
   app.post("/api/creative-references/:id/video-plans",async(request,reply)=>{const input=body(videoPlanRequestInput,request.body);return reply.code(202).send(await runtime.winnerVideos.requestPlans({referenceId:(request.params as{id:string}).id,...(input.productId?{productId:input.productId}:{}),count:input.count,durationSeconds:input.durationSeconds,style:input.style,actor:actor(request as unknown as AuthenticatedRequest)}));});
   app.post("/api/products/:id/video-plans",async(request,reply)=>{const input=body(videoPlanRequestInput.omit({productId:true}),request.body);return reply.code(202).send(await runtime.winnerVideos.requestPlans({productId:(request.params as{id:string}).id,count:input.count,durationSeconds:input.durationSeconds,style:input.style,actor:actor(request as unknown as AuthenticatedRequest)}));});
-  app.get("/api/video-batches",async(request)=>{const query=request.query as{referenceId?:unknown;productId?:unknown};return runtime.winnerVideos.list(typeof query.referenceId==="string"?query.referenceId:undefined,typeof query.productId==="string"?query.productId:undefined);});
+  app.get("/api/video-batches",async(request)=>{const query=request.query as{referenceId?:unknown;productId?:unknown};const sets=await runtime.winnerVideos.list(typeof query.referenceId==="string"?query.referenceId:undefined,typeof query.productId==="string"?query.productId:undefined);
+    // Where each video in the queue is being made: waiting for the PC, on the PC (with progress), or on the server.
+    const active=sets.flatMap((set)=>set.videos).filter((video)=>video.status==="QUEUED"||video.status==="RENDERING").map((video)=>video.id);
+    const renders=new Map((await runtime.planRenders.latestForVideos(active)).map((job)=>[job.videoId,job]));
+    return sets.map((set)=>({...set,videos:set.videos.map((video)=>{const job=renders.get(video.id);return job&&job.state!=="SUCCEEDED"&&job.state!=="FAILED"?{...video,render:{state:job.state,where:job.workerId===SERVER_RENDER_WORKER_ID?"SERVER":job.workerId?"PC":"WAITING",...(job.progressPercent!==undefined?{percent:job.progressPercent}:{}),...(job.progressStage?{stage:job.progressStage}:{})}}:video;})}));});
+  // The PC render worker: whether it is online, and a one-time setup code to connect a PC.
+  app.get("/api/render-workers/status",async()=>({online:await runtime.desktopWorkerOnline(),workers:(await runtime.renderWorkerIdentities.list()).filter((worker)=>!worker.revokedAt).map(({id,displayName,machineName,runtimeState,lastSeenAt,workerVersion,encoders,capabilities})=>({id,displayName,...(machineName?{machineName}:{}),runtimeState,...(lastSeenAt?{lastSeenAt}:{}),workerVersion,encoders,capabilities}))}));
+  app.post("/api/render-workers/enrollments",async(request)=>{ownerOnly(request as unknown as AuthenticatedRequest);const input=body(z.object({displayName:z.string().trim().min(1).max(120)}),request.body);return runtime.renderWorkerIdentities.createEnrollment(input.displayName,actor(request as unknown as AuthenticatedRequest));});
   app.post("/api/video-batches/:id/make",async(request,reply)=>{const input=body(z.object({videoIds:z.array(z.string().uuid()).min(1).max(12)}),request.body);return reply.code(202).send(await runtime.winnerVideos.makeVideos((request.params as{id:string}).id,input.videoIds));});
   app.put("/api/videos/:id/plan",async(request)=>runtime.winnerVideos.editPlan((request.params as{id:string}).id,body(z.object({scenes:z.array(z.unknown()).max(8)}).passthrough(),request.body)));
   app.post("/api/video-batches/:id/approve-brief",async(request,reply)=>reply.code(202).send(await runtime.winnerVideos.approveBrief((request.params as{id:string}).id,body(z.object({angleIds:z.array(z.string().max(20)).min(1).max(8)}),request.body).angleIds)));

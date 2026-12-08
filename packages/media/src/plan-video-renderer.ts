@@ -161,12 +161,17 @@ export function parseLoudness(stderr: string): LoudnessMeasurement | undefined {
   }
 }
 
+export const PLAN_VIDEO_ENCODERS = ["libx264", "h264_nvenc"] as const;
+export type PlanVideoEncoder = typeof PLAN_VIDEO_ENCODERS[number];
+
 type TextLayer = Readonly<{ file: string; fontSize: number; y: number; startMs: number; endMs: number; box?: string; border?: number; color?: string }>;
 
 /** Builds the FFmpeg argument list for one plan video. Pure: the caller writes the text files it references. */
 export function buildPlanVideoArguments(input: Readonly<{
   scenes: readonly PlanRenderScene[]; sceneMs: readonly number[]; totalMs: number; voicePath: string; outputPath: string;
   fontPath: string; textLayers: readonly TextLayer[]; threads: number; style?: VideoPlanStyle; musicPath?: string; voiceTempo?: number; loudness?: LoudnessMeasurement;
+  /** h264_nvenc encodes on an NVIDIA graphics card (the PC render worker); libx264 (the default) on the processor. */
+  videoEncoder?: PlanVideoEncoder;
 }>): string[] {
   const args = ["-hide_banner", "-loglevel", "error", "-y"];
   const last = input.scenes.length - 1;
@@ -231,7 +236,8 @@ export function buildPlanVideoArguments(input: Readonly<{
   filters.push(...audioFilterGraph({ voiceInput: `${input.scenes.length}:a`, ...(input.musicPath ? { musicInput: `${input.scenes.length + 1}:a` } : {}), totalMs: input.totalMs,
     ...(input.voiceTempo ? { voiceTempo: input.voiceTempo } : {}), ...(input.loudness ? { loudness: input.loudness } : {}) }));
   args.push("-filter_complex", filters.join(";"), "-filter_complex_threads", String(input.threads), "-map", "[v]", "-map", "[a]",
-    "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-threads", String(input.threads), "-pix_fmt", "yuv420p", "-r", String(PLAN_VIDEO_FPS),
+    ...(input.videoEncoder === "h264_nvenc" ? ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "21", "-b:v", "0", "-profile:v", "high"] : ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21"]),
+    "-threads", String(input.threads), "-pix_fmt", "yuv420p", "-r", String(PLAN_VIDEO_FPS),
     "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "-t", totalSec, input.outputPath);
   return args;
 }
@@ -261,7 +267,7 @@ function runProcess(command: string, args: readonly string[], timeoutMs: number,
 }
 
 export class PlanVideoRenderer {
-  constructor(private readonly options: Readonly<{ ffmpegPath?: string; ffprobePath?: string; fontPath?: string; threads?: number; lowPriority?: boolean; timeoutMs?: number }> = {}) {}
+  constructor(private readonly options: Readonly<{ ffmpegPath?: string; ffprobePath?: string; fontPath?: string; threads?: number; lowPriority?: boolean; timeoutMs?: number; videoEncoder?: PlanVideoEncoder }> = {}) {}
 
   private get ffmpeg() { return this.options.ffmpegPath ?? "ffmpeg"; }
   private get ffprobe() { return this.options.ffprobePath ?? "ffprobe"; }
@@ -335,7 +341,7 @@ export class PlanVideoRenderer {
       // Loudness is measured on the audio alone first; if that fails the video still renders, with the limiter only.
       const loudness = parseLoudness(await run(buildLoudnessMeasureArguments({ voicePath: input.voicePath, ...(input.musicPath ? { musicPath: input.musicPath } : {}), totalMs, voiceTempo }), 60_000, "stderr").catch(() => ""));
       const outputPath = join(root, "video.mp4");
-      const args = buildPlanVideoArguments({ scenes: input.scenes, sceneMs, totalMs, voicePath: input.voicePath, outputPath, fontPath, textLayers: layers, threads: this.options.threads ?? 2, voiceTempo, ...(input.style ? { style: input.style } : {}), ...(input.musicPath ? { musicPath: input.musicPath } : {}), ...(loudness ? { loudness } : {}) });
+      const args = buildPlanVideoArguments({ scenes: input.scenes, sceneMs, totalMs, voicePath: input.voicePath, outputPath, fontPath, textLayers: layers, threads: this.options.threads ?? 2, voiceTempo, ...(input.style ? { style: input.style } : {}), ...(input.musicPath ? { musicPath: input.musicPath } : {}), ...(loudness ? { loudness } : {}), ...(this.options.videoEncoder ? { videoEncoder: this.options.videoEncoder } : {}) });
       await run(args, this.options.timeoutMs ?? 600_000);
       const probed = await this.probe(outputPath);
       if (probed.width !== PLAN_VIDEO_WIDTH || probed.height !== PLAN_VIDEO_HEIGHT) throw new DomainError("VIDEO_RENDER_FAILED", "The rendered video has the wrong size.");

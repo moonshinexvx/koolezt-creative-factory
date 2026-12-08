@@ -5,6 +5,38 @@ import { SendToPublisher } from "./publisher.js";
 
 const motionLabel: Record<string, string> = { ZOOM_IN: "slow zoom in", ZOOM_OUT: "slow zoom out", PAN_LEFT: "pan left", PAN_RIGHT: "pan right", PAN_UP: "pan up", PAN_DOWN: "pan down", DRIFT: "slow drift" };
 const statusLabel: Record<string, string> = { PLANNED: "Plan", QUEUED: "Waiting to be made", RENDERING: "Making video…", READY: "Video ready", FAILED: "Failed" };
+/** Where a video in the queue is being made: waiting for the PC, on the PC (with progress), or on the server. */
+const statusText = (video: any): string => {
+  const render = video.render;
+  if ((video.status === "QUEUED" || video.status === "RENDERING") && render) {
+    if (render.where === "PC") return `Rendering on your PC${render.percent !== undefined ? ` · ${render.percent}%` : ""}…`;
+    if (render.where === "SERVER") return "Rendering on the server…";
+    return "Waiting for your PC…";
+  }
+  return statusLabel[video.status] ?? video.status;
+};
+
+/** The PC render worker: online or not, and a one-time setup code to connect a PC. */
+function PcRenderer() {
+  const [status, setStatus] = useState<{ online: boolean; workers: any[] } | undefined>();
+  const [code, setCode] = useState<{ setupCode: string; expiresAt: string } | undefined>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const check = () => void api("/api/render-workers/status").then(setStatus).catch(() => undefined);
+    check();
+    const timer = window.setInterval(check, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  if (!status) return null;
+  const pc = status.workers.find((worker) => worker.capabilities?.includes("plan-video-v1"));
+  return <div className="pc-renderer small">
+    <span className={`pc-badge ${status.online ? "online" : "offline"}`}>{status.online ? "PC online" : "PC offline"}</span>
+    <span className="muted">{status.online ? `Videos are rendered on ${pc?.machineName ?? pc?.displayName ?? "your PC"}${pc?.encoders?.[0] === "h264_nvenc" ? " with the graphics card" : ""}.` : "Videos are rendered on the server (slower). Start the render worker on your PC to use it."}</span>
+    {!status.online && !code && <button type="button" className="compact" onClick={() => void api("/api/render-workers/enrollments", "POST", { displayName: "PC render worker" }).then(setCode).catch((reason) => setError(reason instanceof Error ? reason.message : "Could not make a setup code."))}>Connect a PC</button>}
+    {code && <span>Setup code <b className="setup-code">{code.setupCode}</b> <span className="muted">(works once, until {new Date(code.expiresAt).toLocaleTimeString()})</span></span>}
+    {error && <span className="error">{error}</span>}
+  </div>;
+}
 // Same text as SCENE_IMAGE_PRODUCT_RULES / SCENE_VIDEO_PRODUCT_RULES in @koolezt/domain; the server adds them to every AI image request.
 const IMAGE_RULES = "Use the attached product photo as the exact product. Keep its shape, colors, printed artwork, text and proportions identical; do not redraw, warp or restyle it. Vertical 9:16 photorealistic photo. No added text, logos or watermarks.";
 const VIDEO_RULES = "The product stays completely still and unchanged: no morphing, no new text, no warping of the printed artwork.";
@@ -303,7 +335,7 @@ function PlanCard({ video, selected, working, onToggle, onEdit, onSceneImages, o
   const aiCount = plan.scenes.filter(hasAiImage).length;
   return <article className={`plan-card ${video.status.toLowerCase()} ${selected ? "selected" : ""}`}>
     <header>
-      {busyImages ? <span className="plan-status rendering">Making AI scene images…</span> : selectable ? <label className="plan-select"><input type="checkbox" checked={selected} onChange={onToggle} /> Make this video</label> : <span className={`plan-status ${video.status.toLowerCase()}`}>{statusLabel[video.status] ?? video.status}</span>}
+      {busyImages ? <span className="plan-status rendering">Making AI scene images…</span> : selectable ? <label className="plan-select"><input type="checkbox" checked={selected} onChange={onToggle} /> Make this video</label> : <span className={`plan-status ${video.status.toLowerCase()}`}>{statusText(video)}</span>}
       <h4>{video.ordinal}. {plan.title}</h4>
       <div className="plan-chips">
         <span className="plan-style">{styleLabel[plan.style ?? "PHOTO_MOTION"]}</span>
@@ -379,7 +411,7 @@ function PlanTile({ video, open, selected, onOpen, onToggle }: Readonly<{ video:
         : still ? <img src={`/api/assets/${still}`} alt="" /> : null}</div>
       <b>{video.ordinal}. {video.plan.title}</b>
       {video.plan.format && <small className="muted">{formatLabel[video.plan.format] ?? video.plan.format}{video.plan.review?.checks?.hook ? ` · hook ${(verdictLabel[video.plan.review.checks.hook] ?? video.plan.review.checks.hook).toLowerCase()}` : ""}</small>}
-      <span className={`plan-status ${makingImages(video) ? "rendering" : video.status.toLowerCase()}`}>{makingImages(video) ? "Making AI images…" : statusLabel[video.status] ?? video.status}</span>
+      <span className={`plan-status ${makingImages(video) ? "rendering" : video.status.toLowerCase()}`}>{makingImages(video) ? "Making AI images…" : statusText(video)}</span>
     </button>
     {selectable && <label className="plan-select"><input type="checkbox" checked={selected} onChange={onToggle} /> Make</label>}
   </div>;
@@ -448,6 +480,7 @@ export function MakeVideos({ referenceId, winnerProductId, productId, reportRead
       </div>
       {referenceId && target && target !== winnerProductId && <p className="muted small">Claude borrows only this winner's style (hook, pacing, shots, voice, call to action). Words, facts and photos come from {productName(target)}.</p>}
     </>}
+    {reportReady && <PcRenderer />}
     {error && <p className="error" role="alert">{error}</p>}
     {batches.map(({ batch, videos }) => {
       const chosen = videos.filter((video: any) => selected.includes(video.id));
