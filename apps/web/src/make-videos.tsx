@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { api } from "./api.js";
 import { SendToPublisher } from "./publisher.js";
 
-const motionLabel: Record<string, string> = { ZOOM_IN: "slow zoom in", ZOOM_OUT: "slow zoom out", PAN_LEFT: "pan left", PAN_RIGHT: "pan right" };
+const motionLabel: Record<string, string> = { ZOOM_IN: "slow zoom in", ZOOM_OUT: "slow zoom out", PAN_LEFT: "pan left", PAN_RIGHT: "pan right", PAN_UP: "pan up", PAN_DOWN: "pan down", DRIFT: "slow drift" };
 const statusLabel: Record<string, string> = { PLANNED: "Plan", QUEUED: "Waiting to be made", RENDERING: "Making video…", READY: "Video ready", FAILED: "Failed" };
 // Same text as SCENE_IMAGE_PRODUCT_RULES / SCENE_VIDEO_PRODUCT_RULES in @koolezt/domain; the server adds them to every AI image request.
 const IMAGE_RULES = "Use the attached product photo as the exact product. Keep its shape, colors, printed artwork, text and proportions identical; do not redraw, warp or restyle it. Vertical 9:16 photorealistic photo. No added text, logos or watermarks.";
@@ -13,7 +13,16 @@ const formatLabel: Record<string, string> = { CUSTOMER_REVIEW: "Customer review"
 const hookLabel: Record<string, string> = { QUESTION: "Question", POV: "POV", STOP_SCROLLING: "Stop scrolling", BEFORE_AFTER: "Before / after", BOLD_CLAIM: "Bold claim", CURIOSITY: "Curiosity", EMOTIONAL: "Emotional", SOCIAL_PROOF: "Social proof" };
 const captionLabel: Record<string, string> = { CLASSIC: "Classic box", BOLD_POP: "Big words pop in", REVIEW: "Review bubble", TITLE_CARD: "Orange title band" };
 const musicLabel: Record<string, string> = { NONE: "No music", UPBEAT: "Upbeat", WARM: "Warm", EMOTIONAL: "Emotional", CALM: "Calm" };
-const transitionLabel: Record<string, string> = { CUT: "Hard cut", FADE: "Fade", WHIP: "Whip", ZOOM: "Zoom punch" };
+const transitionLabel: Record<string, string> = { CUT: "Hard cut", FADE: "Fade", WHIP: "Whip", ZOOM: "Zoom punch", FLASH: "Flash", SLIDE_UP: "Slide up", SMOOTH: "Smooth wipe", CIRCLE: "Circle open", BLUR: "Blur", DIP_BLACK: "Dip to black" };
+// Same rule as captionReadMs in @koolezt/domain: 0.35 s a word plus 0.3 s, never under 1.2 s.
+const readMs = (caption: string) => { const count = caption.trim().split(/\s+/).filter(Boolean).length; return count ? Math.max(1200, count * 350 + 300) : 0; };
+// How long a scene's caption is actually on screen: the first scene's caption waits for the hook (up to 3.2 s), the last one ends where the call to action starts.
+const captionWindowMs = (plan: any, index: number) => {
+  const scene = plan.scenes[index];
+  const start = index === 0 && plan.hookText?.trim() ? Math.min(scene.durationMs, 3200) : 150;
+  const end = index === plan.scenes.length - 1 && plan.ctaText?.trim() ? scene.durationMs - 2500 : scene.durationMs;
+  return Math.max(0, end - start);
+};
 const checkLabel: Record<string, string> = { hook: "Hook", story: "Story", shots: "Shots", callToAction: "Call to action", claims: "Claims" };
 const verdictLabel: Record<string, string> = { STRONG: "Strong", OK: "OK", WEAK: "Weak", VERIFIED: "Checked", FIXED: "Fixed" };
 const verdictMark: Record<string, string> = { STRONG: "✓", OK: "•", WEAK: "!", VERIFIED: "✓", FIXED: "✎" };
@@ -213,7 +222,17 @@ function PlanEditor({ video, photos, targetMs, onSaved, onCancel }: Readonly<{ v
       <div className="scene-row">
         <label>Seconds<input type="number" min={1} max={15} step={0.5} value={scene.durationMs / 1000} onChange={(event) => setScene(index, "durationMs", Math.round(Math.min(15, Math.max(1, Number(event.target.value) || 1)) * 1000))} /></label>
         <label>Motion<select value={scene.motion} onChange={(event) => setScene(index, "motion", event.target.value)}>{Object.entries(motionLabel).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+        <label className="check"><input type="checkbox" checked={scene.punch === true} onChange={(event) => setScene(index, "punch", event.target.checked || undefined)} /> Punch-in at the start</label>
       </div>
+      {scene.caption?.trim() && readMs(scene.caption) > captionWindowMs(draft, index) && <p className="error small">This caption needs about {seconds(readMs(scene.caption))} to read but is on screen for {seconds(captionWindowMs(draft, index))}. Shorten it or make the scene longer.</p>}
+      {!scene.sceneVideoAssetId && (scene.motion === "ZOOM_IN" || scene.motion === "ZOOM_OUT") && <div className="focus-picker">
+        <span>Zoom point: click the picture where the zoom should go{scene.focusX !== undefined ? "" : " (now: the middle)"}</span>
+        <div className="focus-frame" onClick={(event) => { const box = event.currentTarget.getBoundingClientRect(); const round = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 1000) / 1000; patchScene(index, { focusX: round((event.clientX - box.left) / box.width), focusY: round((event.clientY - box.top) / box.height) }); }}>
+          <img src={`/api/assets/${scene.sceneImageAssetId ?? scene.photoAssetId}`} alt="Choose the zoom point" />
+          {scene.focusX !== undefined && scene.focusY !== undefined && <i className="focus-dot" style={{ left: `${scene.focusX * 100}%`, top: `${scene.focusY * 100}%` }} />}
+        </div>
+        {scene.focusX !== undefined && <button type="button" onClick={() => patchScene(index, { focusX: undefined, focusY: undefined })}>Zoom on the middle</button>}
+      </div>}
       <label>AI image: this scene (product rules are added automatically)<textarea rows={3} value={scene.imagePrompt ?? ""} maxLength={1500} onChange={(event) => setScene(index, "imagePrompt", event.target.value)} /></label>
       <label>Kling / Seedance video: this scene<textarea rows={3} value={scene.videoPrompt ?? ""} maxLength={1500} onChange={(event) => setScene(index, "videoPrompt", event.target.value)} /></label>
       <div className="scene-row">

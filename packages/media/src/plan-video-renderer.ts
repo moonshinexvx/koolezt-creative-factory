@@ -14,9 +14,15 @@ const TRANSITION_MS = 300;
 const CUT_MS = 34;
 /** FFmpeg xfade transition and its length for each way a scene can start. */
 const TRANSITIONS: Readonly<Record<VideoTransition, Readonly<{ name: string; ms: number }>>> = {
-  CUT: { name: "fade", ms: CUT_MS }, FADE: { name: "fade", ms: TRANSITION_MS }, WHIP: { name: "slideleft", ms: 250 }, ZOOM: { name: "zoomin", ms: 300 }
+  CUT: { name: "fade", ms: CUT_MS }, FADE: { name: "fade", ms: TRANSITION_MS }, WHIP: { name: "slideleft", ms: 250 }, ZOOM: { name: "zoomin", ms: 300 },
+  FLASH: { name: "fadewhite", ms: 240 }, SLIDE_UP: { name: "slideup", ms: 280 }, SMOOTH: { name: "smoothleft", ms: 450 }, CIRCLE: { name: "circleopen", ms: 450 },
+  BLUR: { name: "hblur", ms: 350 }, DIP_BLACK: { name: "fadeblack", ms: 500 }
 };
-const MUSIC_VOLUME = 0.12;
+/** Music level before ducking; it drops further whenever the voice speaks. */
+const MUSIC_VOLUME = 0.15;
+/** Loudness target for social feeds: -14 LUFS integrated, true peak under -1 dB (the limiter catches what loudnorm misses). */
+const LOUDNESS_TARGET = "I=-14:TP=-1.5:LRA=11";
+const PEAK_LIMIT = 0.891;
 const SPARE_FRAMES = 3;
 const STOP_MOTION_STEP = 4;
 const VOICE_LEAD_IN_MS = 300;
@@ -32,10 +38,17 @@ export function voiceTempoFor(voiceDurationMs: number, targetDurationMs: number)
 }
 const CTA_MS = 2_500;
 const MOTION_ZOOM = 0.12;
+/** A zoom aimed at a focus point goes deeper: at 12% the window can only move about 5% of the image, too little to reach a detail. */
+const FOCUS_ZOOM = 0.35;
+/** Punch-in: the picture jumps in by this much over PUNCH_FRAMES, just after the scene's transition, and stays there. */
+const PUNCH_ZOOM = 0.07;
+const PUNCH_FRAMES = 5;
 
 /** fullFrame: the image is a finished scene (AI scene image) and fills the whole frame instead of sitting on a blurred background. */
 /** clip: photoPath is a video; the scene plays it from startMs (frozen on its last frame if it runs out). */
-export type PlanRenderScene = Readonly<{ photoPath: string; photoWidth: number; photoHeight: number; motion: VideoPlanMotion; caption: string; durationMs: number; fullFrame?: boolean; transition?: VideoTransition; clip?: Readonly<{ startMs: number }> }>;
+export type PlanRenderScene = Readonly<{ photoPath: string; photoWidth: number; photoHeight: number; motion: VideoPlanMotion; caption: string; durationMs: number; fullFrame?: boolean; transition?: VideoTransition; clip?: Readonly<{ startMs: number }>;
+  /** Where ZOOM_IN/ZOOM_OUT aim, as fractions of the image (0.5, 0.5 = the middle). */
+  focusX?: number; focusY?: number; punch?: boolean }>;
 export type PlanRenderInput = Readonly<{ scenes: readonly PlanRenderScene[]; hookText: string; ctaText: string; voicePath: string; voiceDurationMs: number; targetDurationMs: number; style?: VideoPlanStyle;
   captionStyle?: VideoCaptionStyle; musicPath?: string }>;
 
@@ -71,15 +84,29 @@ export function foregroundBox(width: number, height: number): Readonly<{ width: 
   return { width: even(width), height: even(height) };
 }
 
-function motionExpressions(motion: VideoPlanMotion, frames: number, stepped = false): Readonly<{ z: string; x: string; y: string }> {
+/** Smooth start and stop (smoothstep) for an FFmpeg expression that runs from 0 to 1. */
+export const easeExpression = (progress: string) => `(${progress})*(${progress})*(3-2*(${progress}))`;
+const round3 = (value: number) => Math.round(value * 1000) / 1000;
+
+/** Zoom and visible-window position for zoompan. Every move is eased; stop motion keeps its even steps. */
+export function motionExpressions(motion: VideoPlanMotion, frames: number, stepped = false, options: Readonly<{ focusX?: number; focusY?: number; punchFrame?: number }> = {}): Readonly<{ z: string; x: string; y: string }> {
   const frame = stepped ? `floor(on/${STOP_MOTION_STEP})*${STOP_MOTION_STEP}` : "on";
   const progress = `min(${frame}/${Math.max(1, frames - 1)},1)`;
-  const centerX = "iw/2-(iw/zoom/2)";
-  const centerY = "ih/2-(ih/zoom/2)";
-  if (motion === "ZOOM_OUT") return { z: `${1 + MOTION_ZOOM}-${MOTION_ZOOM}*${progress}`, x: centerX, y: centerY };
-  if (motion === "PAN_LEFT") return { z: `${1 + MOTION_ZOOM}`, x: `(iw-iw/zoom)*(1-${progress})`, y: centerY };
-  if (motion === "PAN_RIGHT") return { z: `${1 + MOTION_ZOOM}`, x: `(iw-iw/zoom)*${progress}`, y: centerY };
-  return { z: `1+${MOTION_ZOOM}*${progress}`, x: centerX, y: centerY };
+  const e = stepped ? progress : easeExpression(progress);
+  const punch = options.punchFrame !== undefined && !stepped ? `*(1+${PUNCH_ZOOM}*${easeExpression(`min(max(on-${options.punchFrame},0)/${PUNCH_FRAMES},1)`)})` : "";
+  // The visible window is centred on (cx, cy), kept inside the image.
+  const window = (cx: string, cy: string) => ({ x: `max(0,min((${cx})*iw-iw/zoom/2,iw-iw/zoom))`, y: `max(0,min((${cy})*ih-ih/zoom/2,ih-ih/zoom))` });
+  const fx = round3(options.focusX ?? 0.5);
+  const fy = round3(options.focusY ?? 0.5);
+  const toward = (from: number, to: number, amount: string) => from === to ? String(from) : `${from}+${round3(to - from)}*${amount}`;
+  const depth = fx !== 0.5 || fy !== 0.5 ? FOCUS_ZOOM : MOTION_ZOOM;
+  if (motion === "ZOOM_OUT") return { z: `(${1 + depth}-${depth}*${e})${punch}`, ...window(toward(fx, 0.5, e), toward(fy, 0.5, e)) };
+  if (motion === "PAN_LEFT") return { z: `(${1 + MOTION_ZOOM})${punch}`, x: `(iw-iw/zoom)*(1-${e})`, y: "ih/2-(ih/zoom/2)" };
+  if (motion === "PAN_RIGHT") return { z: `(${1 + MOTION_ZOOM})${punch}`, x: `(iw-iw/zoom)*${e}`, y: "ih/2-(ih/zoom/2)" };
+  if (motion === "PAN_UP") return { z: `(${1 + MOTION_ZOOM})${punch}`, x: "iw/2-(iw/zoom/2)", y: `(ih-ih/zoom)*(1-${e})` };
+  if (motion === "PAN_DOWN") return { z: `(${1 + MOTION_ZOOM})${punch}`, x: "iw/2-(iw/zoom/2)", y: `(ih-ih/zoom)*${e}` };
+  if (motion === "DRIFT") return { z: `(${1 + MOTION_ZOOM / 2}+${MOTION_ZOOM / 2}*${e})${punch}`, x: `(iw-iw/zoom)*(0.25+0.5*${e})`, y: `(ih-ih/zoom)*(0.65-0.3*${e})` };
+  return { z: `(1+${depth}*${e})${punch}`, ...window(toward(0.5, fx, e), toward(0.5, fy, e)) };
 }
 
 /** Escapes a path for use inside an FFmpeg filter argument (Windows drive colons and backslashes included). */
@@ -87,12 +114,59 @@ export function filterPath(path: string): string {
   return path.replace(/\\/g, "/").replace(/:/g, "\\:").replace(/'/g, "\\'");
 }
 
+/** What loudnorm measured on the mixed audio in its first pass; the second pass corrects with these. */
+export type LoudnessMeasurement = Readonly<{ input_i: string; input_tp: string; input_lra: string; input_thresh: string; target_offset: string }>;
+
+/**
+ * Voice (delayed, sped up when needed, faded out) plus optional music that ducks under the voice, then loudness and a
+ * peak limiter. level=disabled stops alimiter adding its own make-up gain. loudnorm works at 192 kHz, so the audio
+ * is resampled back to 48 kHz after it.
+ */
+export function audioFilterGraph(input: Readonly<{ voiceInput: string; musicInput?: string; totalMs: number; voiceTempo?: number; loudness?: LoudnessMeasurement | "measure" }>): string[] {
+  const totalSec = (input.totalMs / 1000).toFixed(3);
+  const voice = `[${input.voiceInput}]${input.voiceTempo && input.voiceTempo > 1 ? `atempo=${input.voiceTempo.toFixed(3)},` : ""}adelay=${VOICE_LEAD_IN_MS}|${VOICE_LEAD_IN_MS},apad,atrim=0:${totalSec},afade=t=out:st=${Math.max(0, input.totalMs / 1000 - 0.4).toFixed(3)}:d=0.4`;
+  const filters = input.musicInput
+    ? [`${voice},asplit=2[vo][vokey]`,
+      `[${input.musicInput}]volume=${MUSIC_VOLUME},atrim=0:${totalSec},afade=t=in:st=0:d=0.6,afade=t=out:st=${Math.max(0, input.totalMs / 1000 - 1.2).toFixed(3)}:d=1.2[music]`,
+      // The music dips while the voice speaks and comes back up in the pauses.
+      "[music][vokey]sidechaincompress=threshold=0.02:ratio=8:attack=20:release=400[ducked]",
+      "[vo][ducked]amix=inputs=2:duration=first:normalize=0[mix]"]
+    : [`${voice}[mix]`];
+  const measured = input.loudness && input.loudness !== "measure" ? input.loudness : undefined;
+  if (input.loudness === "measure") filters.push(`[mix]loudnorm=${LOUDNESS_TARGET}:print_format=json[a]`);
+  else if (measured) filters.push(`[mix]loudnorm=${LOUDNESS_TARGET}:linear=true:measured_I=${measured.input_i}:measured_TP=${measured.input_tp}:measured_LRA=${measured.input_lra}:measured_thresh=${measured.input_thresh}:offset=${measured.target_offset},aresample=48000,alimiter=limit=${PEAK_LIMIT}:level=disabled[a]`);
+  else filters.push(`[mix]alimiter=limit=${PEAK_LIMIT}:level=disabled[a]`);
+  return filters;
+}
+
+/** First loudnorm pass: audio only, so it takes about a second. */
+export function buildLoudnessMeasureArguments(input: Readonly<{ voicePath: string; musicPath?: string; totalMs: number; voiceTempo?: number }>): string[] {
+  const graph = audioFilterGraph({ voiceInput: "0:a", ...(input.musicPath ? { musicInput: "1:a" } : {}), totalMs: input.totalMs, ...(input.voiceTempo ? { voiceTempo: input.voiceTempo } : {}), loudness: "measure" });
+  return ["-hide_banner", "-nostats", "-i", input.voicePath, ...(input.musicPath ? ["-stream_loop", "-1", "-i", input.musicPath] : []), "-filter_complex", graph.join(";"), "-map", "[a]", "-f", "null", "-"];
+}
+
+/** Reads loudnorm's JSON report; undefined for silence or anything unusable, so the render falls back to the limiter alone. */
+export function parseLoudness(stderr: string): LoudnessMeasurement | undefined {
+  const start = stderr.lastIndexOf("{");
+  const end = stderr.lastIndexOf("}");
+  if (start < 0 || end < start) return undefined;
+  try {
+    const report = JSON.parse(stderr.slice(start, end + 1)) as Record<string, string>;
+    const fields = ["input_i", "input_tp", "input_lra", "input_thresh", "target_offset"] as const;
+    if (fields.some((field) => !Number.isFinite(Number(report[field])))) return undefined;
+    if (Number(report.input_i) < -50) return undefined;
+    return Object.fromEntries(fields.map((field) => [field, String(Number(report[field]))])) as LoudnessMeasurement;
+  } catch {
+    return undefined;
+  }
+}
+
 type TextLayer = Readonly<{ file: string; fontSize: number; y: number; startMs: number; endMs: number; box?: string; border?: number; color?: string }>;
 
 /** Builds the FFmpeg argument list for one plan video. Pure: the caller writes the text files it references. */
 export function buildPlanVideoArguments(input: Readonly<{
   scenes: readonly PlanRenderScene[]; sceneMs: readonly number[]; totalMs: number; voicePath: string; outputPath: string;
-  fontPath: string; textLayers: readonly TextLayer[]; threads: number; style?: VideoPlanStyle; musicPath?: string; voiceTempo?: number;
+  fontPath: string; textLayers: readonly TextLayer[]; threads: number; style?: VideoPlanStyle; musicPath?: string; voiceTempo?: number; loudness?: LoudnessMeasurement;
 }>): string[] {
   const args = ["-hide_banner", "-loglevel", "error", "-y"];
   const last = input.scenes.length - 1;
@@ -126,7 +200,8 @@ export function buildPlanVideoArguments(input: Readonly<{
     // Full-frame scenes are cropped to 9:16 and upscaled 1.5x (not 2x) to keep the zoom smooth without a 4K intermediate.
     const zoomSource = full ? `scale=${box.width * 1.5}:${box.height * 1.5}:force_original_aspect_ratio=increase,crop=${box.width * 1.5}:${box.height * 1.5}` : `scale=${box.width * 2}:${box.height * 2}`;
     const lift = full ? 0 : 140;
-    const motion = motionExpressions(scene.motion, frames, stop);
+    // A punch-in lands just after the scene's own transition has finished.
+    const motion = motionExpressions(scene.motion, frames, stop, { ...(scene.focusX !== undefined && scene.focusY !== undefined ? { focusX: scene.focusX, focusY: scene.focusY } : {}), ...(scene.punch ? { punchFrame: (index === 0 ? 0 : into(index).frames) + 2 } : {}) });
     // Stop motion: the photo tilts and shifts a little on every step, and the light flickers, like frames shot by hand.
     const step = `floor(n/${STOP_MOTION_STEP})`;
     const tilt = stop ? `,format=rgba,rotate=a='0.018*sin(${step}*7.13+${index})':c=none` : "";
@@ -152,13 +227,9 @@ export function buildPlanVideoArguments(input: Readonly<{
   const text = input.textLayers.map((layer) => `drawtext=fontfile='${font}':textfile='${filterPath(layer.file)}':fontcolor=${layer.color ?? "white"}:fontsize=${layer.fontSize}:x=(w-text_w)/2:y=${layer.y}${layer.border ? `:borderw=${layer.border}:bordercolor=black` : ""}${layer.box ? `:box=1:boxcolor=${layer.box}:boxborderw=22` : ""}:enable='between(t,${(layer.startMs / 1000).toFixed(3)},${(layer.endMs / 1000).toFixed(3)})'`);
   filters.push(`[${stream}]${text.length ? text.join(",") : "null"},trim=duration=${(input.totalMs / 1000).toFixed(3)}[v]`);
   const totalSec = (input.totalMs / 1000).toFixed(3);
-  const voice = `[${input.scenes.length}:a]${input.voiceTempo && input.voiceTempo > 1 ? `atempo=${input.voiceTempo.toFixed(3)},` : ""}adelay=${VOICE_LEAD_IN_MS}|${VOICE_LEAD_IN_MS},apad,atrim=0:${totalSec},afade=t=out:st=${Math.max(0, input.totalMs / 1000 - 0.4).toFixed(3)}:d=0.4`;
-  if (input.musicPath) {
-    // Music sits quietly under the voice, fades in and out, and is looped or cut to the video length.
-    filters.push(`${voice}[vo]`, `[${input.scenes.length + 1}:a]volume=${MUSIC_VOLUME},atrim=0:${totalSec},afade=t=in:st=0:d=0.6,afade=t=out:st=${Math.max(0, input.totalMs / 1000 - 1.2).toFixed(3)}:d=1.2[music]`, `[vo][music]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]`);
-  } else {
-    filters.push(`${voice},alimiter=limit=0.95[a]`);
-  }
+  // Music is looped or cut to the video length, fades in and out, and ducks under the voice.
+  filters.push(...audioFilterGraph({ voiceInput: `${input.scenes.length}:a`, ...(input.musicPath ? { musicInput: `${input.scenes.length + 1}:a` } : {}), totalMs: input.totalMs,
+    ...(input.voiceTempo ? { voiceTempo: input.voiceTempo } : {}), ...(input.loudness ? { loudness: input.loudness } : {}) }));
   args.push("-filter_complex", filters.join(";"), "-filter_complex_threads", String(input.threads), "-map", "[v]", "-map", "[a]",
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-threads", String(input.threads), "-pix_fmt", "yuv420p", "-r", String(PLAN_VIDEO_FPS),
     "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "-t", totalSec, input.outputPath);
@@ -172,7 +243,7 @@ export function defaultRenderFontPath(): string {
   return "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
 }
 
-function runProcess(command: string, args: readonly string[], timeoutMs: number): Promise<string> {
+function runProcess(command: string, args: readonly string[], timeoutMs: number, output: "stdout" | "stderr" = "stdout"): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, [...args], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     const out: Buffer[] = [];
@@ -183,7 +254,7 @@ function runProcess(command: string, args: readonly string[], timeoutMs: number)
     child.on("error", () => { clearTimeout(timer); reject(new DomainError("VIDEO_RENDER_TOOL_UNAVAILABLE", "FFmpeg is unavailable on this server.")); });
     child.on("close", (code) => {
       clearTimeout(timer);
-      if (code === 0) resolve(Buffer.concat(out).toString("utf8"));
+      if (code === 0) resolve(Buffer.concat(output === "stderr" ? err : out).toString("utf8"));
       else reject(new DomainError("VIDEO_RENDER_FAILED", `Video rendering failed: ${Buffer.concat(err).toString("utf8").slice(-400) || `exit ${code}`}`));
     });
   });
@@ -258,12 +329,14 @@ export class PlanVideoRenderer {
         start = end;
       }
       if (input.ctaText.trim()) await addText("cta", input.ctaText, 20, 2, { fontSize: 68, box: "0xE95B28@0.92", startMs: totalMs - CTA_MS, endMs: totalMs, y: Math.round(PLAN_VIDEO_HEIGHT * 0.78), lineHeight: 100 });
-      const outputPath = join(root, "video.mp4");
-      const args = buildPlanVideoArguments({ scenes: input.scenes, sceneMs, totalMs, voicePath: input.voicePath, outputPath, fontPath, textLayers: layers, threads: this.options.threads ?? 2, voiceTempo, ...(input.style ? { style: input.style } : {}), ...(input.musicPath ? { musicPath: input.musicPath } : {}) });
       const lowPriority = (this.options.lowPriority ?? true) && process.platform === "linux";
       // nice 19 + ionice idle: the kernel serves every other process first.
-      if (lowPriority) await runProcess("nice", ["-n", "19", "ionice", "-c", "3", this.ffmpeg, ...args], this.options.timeoutMs ?? 600_000);
-      else await runProcess(this.ffmpeg, args, this.options.timeoutMs ?? 600_000);
+      const run = (args: readonly string[], timeoutMs: number, output: "stdout" | "stderr" = "stdout") => lowPriority ? runProcess("nice", ["-n", "19", "ionice", "-c", "3", this.ffmpeg, ...args], timeoutMs, output) : runProcess(this.ffmpeg, args, timeoutMs, output);
+      // Loudness is measured on the audio alone first; if that fails the video still renders, with the limiter only.
+      const loudness = parseLoudness(await run(buildLoudnessMeasureArguments({ voicePath: input.voicePath, ...(input.musicPath ? { musicPath: input.musicPath } : {}), totalMs, voiceTempo }), 60_000, "stderr").catch(() => ""));
+      const outputPath = join(root, "video.mp4");
+      const args = buildPlanVideoArguments({ scenes: input.scenes, sceneMs, totalMs, voicePath: input.voicePath, outputPath, fontPath, textLayers: layers, threads: this.options.threads ?? 2, voiceTempo, ...(input.style ? { style: input.style } : {}), ...(input.musicPath ? { musicPath: input.musicPath } : {}), ...(loudness ? { loudness } : {}) });
+      await run(args, this.options.timeoutMs ?? 600_000);
       const probed = await this.probe(outputPath);
       if (probed.width !== PLAN_VIDEO_WIDTH || probed.height !== PLAN_VIDEO_HEIGHT) throw new DomainError("VIDEO_RENDER_FAILED", "The rendered video has the wrong size.");
       return { bytes: new Uint8Array(await readFile(outputPath)), durationMs: probed.durationMs ?? totalMs };

@@ -67,7 +67,12 @@ function sceneExtras(scene: Raw): Partial<VideoPlanScene> {
   const shotType = text(scene.shotType, 60);
   const voiceLine = text(scene.voiceLine, 300);
   const transition = oneOf(VIDEO_TRANSITIONS, scene.transition);
-  return { ...(imagePrompt ? { imagePrompt } : {}), ...(videoPrompt ? { videoPrompt } : {}), ...(shotType ? { shotType } : {}), ...(voiceLine ? { voiceLine } : {}), ...(transition ? { transition } : {}) };
+  // A focus point needs both coordinates inside the image; the middle (0.5, 0.5) is the default, so it is not stored.
+  const fraction = (item: unknown) => { const number = typeof item === "number" || typeof item === "string" ? Number(item) : Number.NaN; return Number.isFinite(number) && number >= 0 && number <= 1 ? Math.round(number * 1000) / 1000 : undefined; };
+  const focusX = fraction(scene.focusX);
+  const focusY = fraction(scene.focusY);
+  const focus = focusX !== undefined && focusY !== undefined && (focusX !== 0.5 || focusY !== 0.5) ? { focusX, focusY } : {};
+  return { ...(imagePrompt ? { imagePrompt } : {}), ...(videoPrompt ? { videoPrompt } : {}), ...(shotType ? { shotType } : {}), ...(voiceLine ? { voiceLine } : {}), ...(transition ? { transition } : {}), ...focus, ...(scene.punch === true ? { punch: true } : {}) };
 }
 
 /** Keeps Meta's length limits: primary text 600 characters here (Meta truncates after ~125 on screen), headline 40, description 30. */
@@ -610,7 +615,8 @@ export class WinnerVideoService {
         const photoPath = join(root, `photo-${index}.${asset.mimeType.split("/")[1] ?? "jpg"}`);
         await writeFile(photoPath, await this.d.storage.read(asset.storageKey));
         const size = await this.d.renderer.probe(photoPath);
-        scenes.push({ photoPath, photoWidth: size.width ?? 1080, photoHeight: size.height ?? 1080, motion: scene.motion, caption: scene.caption, durationMs: scene.durationMs, ...(sceneImage ? { fullFrame: true } : {}), ...(scene.transition ? { transition: scene.transition } : {}) });
+        scenes.push({ photoPath, photoWidth: size.width ?? 1080, photoHeight: size.height ?? 1080, motion: scene.motion, caption: scene.caption, durationMs: scene.durationMs, ...(sceneImage ? { fullFrame: true } : {}), ...(scene.transition ? { transition: scene.transition } : {}),
+          ...(scene.focusX !== undefined && scene.focusY !== undefined ? { focusX: scene.focusX, focusY: scene.focusY } : {}), ...(scene.punch ? { punch: true } : {}) });
       }
       const musicPath = await this.musicFor(video);
       const rendered = await this.d.renderer.render({ scenes, hookText: video.plan.hookText, ctaText: video.plan.ctaText, voicePath: voiceFile, voiceDurationMs, targetDurationMs: batch.targetDurationMs, style: video.plan.style ?? "PHOTO_MOTION", ...(video.plan.captionStyle ? { captionStyle: video.plan.captionStyle } : {}), ...(musicPath ? { musicPath } : {}) });

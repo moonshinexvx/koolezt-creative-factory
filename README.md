@@ -36,6 +36,19 @@ This is the current state for the agent taking over. The older sections below de
 - **Limits:** the Ad Library has no likes or shares, and there is no "still running" check because there is no API access. The Meta Ad Library API was rejected (it has no US commercial ads), and the user has no budget for spy tools. Muse can't take per-ad screenshots, so most cards show a text tile until Muse fills **Landing page**.
 - **First run (2026-12-06):** 22 ads from "Week 07-12" were read and analyzed. Code: `packages/*/src/ad-research.ts`, `apps/web/src/research.tsx`, `tests/ad-research.test.ts`.
 
+### Video engine: motion pack, step A (branch `claude/motion-pack`, 2026-12-08)
+Everything is in the shared renderer `packages/media/src/plan-video-renderer.ts`, so it renders the same on the VPS and on a future desktop worker. Plans keep their data shape; the new fields are optional, so older plans render as before (with easing).
+- **Easing:** every zoom and pan starts and stops smoothly (smoothstep); stop motion keeps its even steps.
+- **Camera moves:** `ZOOM_IN`, `ZOOM_OUT`, `PAN_LEFT`, `PAN_RIGHT`, plus `PAN_UP`, `PAN_DOWN` and `DRIFT` (slow diagonal glide).
+- **Zoom point:** a scene's `focusX`/`focusY` (fractions of the image, 0.5/0.5 = middle) aim `ZOOM_IN`/`ZOOM_OUT` at a detail. Those zooms go to 35% instead of 12%, or the window cannot reach the detail. Claude sets the point (it sees the photos), and the owner can click the picture in the plan editor to change it.
+- **Punch-in:** `punch: true` makes a quick 7% zoom-in just after the scene's transition (not in stop motion).
+- **Transitions:** `CUT`, `FADE`, `WHIP`, `ZOOM`, plus `FLASH` (fadewhite), `SLIDE_UP`, `SMOOTH` (smoothleft), `CIRCLE` (circleopen), `BLUR` (hblur) and `DIP_BLACK` (fadeblack). All are checked on the VPS FFmpeg 6.1.
+- **Sound:** music (0.15) ducks under the voice (`sidechaincompress`). Loudness is measured in a quick audio-only pass, then corrected to **-14 LUFS, true peak -1.5 dB** (`loudnorm` linear, resampled back to 48 kHz), and then `alimiter=limit=0.891:level=disabled`. The old `alimiter=limit=0.95` added about 0.5 dB of make-up gain. If the measurement fails or the audio is near-silent, only the limiter runs.
+- **Readable captions:** `captionReadMs` (0.35 s a word + 0.3 s, at least 1.2 s). The plan editor warns when a caption is on screen for less (the first scene's caption waits for the hook, the last ends at the call to action), and the critic checks the same rule.
+- **Claude:** the script instructions list the new moves, transitions, zoom point and punch. The critic also checks the edit is not overdone (at most 2 FLASH and 2 punch scenes).
+- Tests: `tests/motion-pack.test.ts`, including a real render through every new move and transition that measures -14 LUFS on the output.
+- Step B (planned): Whisper word timings, libass animated word captions, cuts on the spoken word, light sweep and LED glow.
+
 ### Deploy (the user runs these; restart needs their sudo password)
 Run one command at a time and check each marker before the next:
 ```bash
@@ -48,7 +61,7 @@ sudo systemctl restart koolezt-creative-api koolezt-creative-worker && echo DEPL
 - Health check: `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3100/health` should print `200`. Production sets `APP_PORT=3100`; port 3000 is only the local-development default.
 
 ### Tests (state on 2026-12-08)
-- `pnpm typecheck` and `pnpm test` pass (304 tests; the 24 skipped are opt-in paid/integration tests).
+- `pnpm typecheck` and `pnpm test` pass (316 tests on `claude/motion-pack`; the 24 skipped are opt-in paid/integration tests).
 - The caption-render tests in `tests/winner-videos.test.ts` need an FFmpeg with the `drawtext` filter. The FFmpeg bundled in `ffmpeg-static` has none, so `tests/support/ffmpeg.ts` picks, in order: `FFMPEG_PATH`, a system FFmpeg with `drawtext` (`/usr/bin`, `/usr/local/bin`, `/opt/homebrew/bin`), then `ffmpeg-static`. The VPS finds `/usr/bin/ffmpeg` (6.1) on its own; production renders with that same FFmpeg.
 - On the owner's Mac, a full static FFmpeg 9.1 from evermeet.cx is at `~/.local/ffmpeg/ffmpeg`. Run tests there with `FFMPEG_PATH=$HOME/.local/ffmpeg/ffmpeg pnpm test`. (evermeet's `getrelease` download API was removed in 2026; use the direct `ffmpeg-<version>.zip` link from https://evermeet.cx/ffmpeg/.)
 - The caption font is chosen per platform: DejaVu Sans Bold on Linux, Arial Bold on Windows, and Arial Bold (`/System/Library/Fonts/Supplemental/Arial Bold.ttf`) on macOS, so render tests can run on a Mac.

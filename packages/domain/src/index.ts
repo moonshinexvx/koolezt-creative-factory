@@ -353,7 +353,8 @@ export interface WinnerJobRepository {
   releaseRunning(kinds: readonly WinnerJob["kind"][], timestamp: string): Promise<number>;
 }
 
-export const VIDEO_PLAN_MOTIONS = ["ZOOM_IN", "ZOOM_OUT", "PAN_LEFT", "PAN_RIGHT"] as const;
+/** Camera moves on a photo, all eased (slow start and stop). ZOOM_IN/ZOOM_OUT move toward or away from the scene's focus point when it has one. DRIFT is a slow diagonal glide with a light zoom. */
+export const VIDEO_PLAN_MOTIONS = ["ZOOM_IN", "ZOOM_OUT", "PAN_LEFT", "PAN_RIGHT", "PAN_UP", "PAN_DOWN", "DRIFT"] as const;
 export type VideoPlanMotion = (typeof VIDEO_PLAN_MOTIONS)[number];
 /** PHOTO_MOTION: smooth zoom/pan with fades. STOP_MOTION: the same photos moved in small jumps at about 7 frames a second, with hand-made shake, flicker and hard cuts. */
 export const VIDEO_PLAN_STYLES = ["PHOTO_MOTION", "STOP_MOTION"] as const;
@@ -366,9 +367,14 @@ export type HookType = (typeof HOOK_TYPES)[number];
 /** CLASSIC: caption in a dark box. BOLD_POP: big words popping in two at a time. REVIEW: dark text in a white bubble, like a phone review. TITLE_CARD: white text on a brand-orange band. */
 export const VIDEO_CAPTION_STYLES = ["CLASSIC", "BOLD_POP", "REVIEW", "TITLE_CARD"] as const;
 export type VideoCaptionStyle = (typeof VIDEO_CAPTION_STYLES)[number];
-/** How a scene starts: CUT (hard cut), FADE, WHIP (fast slide) or ZOOM (punch-in). */
-export const VIDEO_TRANSITIONS = ["CUT", "FADE", "WHIP", "ZOOM"] as const;
+/** How a scene starts: CUT (hard cut), FADE, WHIP (fast slide), ZOOM (punch-in), FLASH (quick white flash), SLIDE_UP, SMOOTH (soft wipe), CIRCLE (circle opens), BLUR or DIP_BLACK (fade through black, for emotional pauses). */
+export const VIDEO_TRANSITIONS = ["CUT", "FADE", "WHIP", "ZOOM", "FLASH", "SLIDE_UP", "SMOOTH", "CIRCLE", "BLUR", "DIP_BLACK"] as const;
 export type VideoTransition = (typeof VIDEO_TRANSITIONS)[number];
+/** How long a caption must stay on screen to be read: 0.35 s a word plus 0.3 s, never under 1.2 s. */
+export function captionReadMs(caption: string): number {
+  const count = caption.trim().split(/\s+/).filter(Boolean).length;
+  return count ? Math.max(1200, count * 350 + 300) : 0;
+}
 export const MUSIC_MOODS = ["NONE", "UPBEAT", "WARM", "EMOTIONAL", "CALM"] as const;
 export type MusicMood = (typeof MUSIC_MOODS)[number];
 /** OpenAI text-to-speech voices a plan may choose. */
@@ -380,6 +386,10 @@ export type SceneImageStatus = "GENERATING" | "READY" | "FAILED";
 export type VideoPlanScene = Readonly<{
   photoAssetId: string; motion: VideoPlanMotion; caption: string; durationMs: number; imagePrompt?: string; videoPrompt?: string;
   shotType?: string; voiceLine?: string; transition?: VideoTransition;
+  /** Where ZOOM_IN/ZOOM_OUT aim on the image, as fractions of its width and height (0.5, 0.5 is the middle). */
+  focusX?: number; focusY?: number;
+  /** A quick punch-in zoom right after the scene starts, to stress the moment. */
+  punch?: boolean;
   sceneImageAssetId?: string; imageStatus?: SceneImageStatus; imageError?: string;
   /** A clip the owner made elsewhere (for example in the Kling app). It replaces the image; the scene uses durationMs of it from videoStartMs. */
   sceneVideoAssetId?: string; videoStartMs?: number; videoDurationMs?: number;
