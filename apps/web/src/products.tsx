@@ -88,6 +88,8 @@ export function ProductsPage({ sidebar, products, onChanged }: Readonly<{ sideba
   return <main className="app-shell">{sidebar}{list}<section className="workspace workspace-static winner-workspace"><div className="workspace-panel">
     {error && <p className="error" role="alert">{error}</p>}
     {notice && <p className="notice" role="status">{notice}</p>}
+    {/* Making videos is the main job here, so it comes first; the product details and photos follow. */}
+    {selected && <MakeVideos key={`${selected.id}:${photos.length}`} productId={selected.id} reportReady={photos.length > 0} />}
     <section className="card product-form"><h2>{selected ? selected.name : "Add a product"}</h2>
       <p className="muted">The AI only uses what you write here: facts are the only claims new videos may make, and the photos are the only images they show.</p>
       {field("name", "Product name")}
@@ -109,6 +111,5 @@ export function ProductsPage({ sidebar, products, onChanged }: Readonly<{ sideba
       {photos.length === 0 && <p className="empty">No photos yet. Add at least one to make videos.</p>}
       <label className="upload-label">Add photos (PNG, JPEG or WebP)<input ref={fileInput} type="file" multiple accept="image/png,image/jpeg,image/webp" disabled={working} onChange={(event) => void uploadPhotos(event.target.files)} /></label>
     </section>}
-    {selected && <MakeVideos key={`${selected.id}:${photos.length}`} productId={selected.id} reportReady={photos.length > 0} />}
   </div><aside id="plan-panel" className="plan-panel" aria-label="Open video plan" /></section></main>;
 }

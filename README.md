@@ -17,6 +17,7 @@ This is the current state for the agent taking over. The older sections below de
 - **Winners:** analyze a winning ad (upload, or import from Meta Ads read-only with `META_ADS_ACCESS_TOKEN` / `META_AD_ACCOUNT_IDS`). Claude writes the report and Creative DNA.
 - **Products:** products imported from the store link (`PRODUCT_IMPORT_HOSTS`). The **"Focus for new ads"** field (`creativeNotes`) steers every new brief and script.
 - **Make videos:** creative brief (choose angles) → 3–12 scripts → critic review → **Make selected videos**. Rendering is FFmpeg on the owner's PC when it is online, otherwise on the VPS (photo motion / stop motion), with an OpenAI voice and optional AI scene images. Each video gets a **Meta ad copy** and a **Send to Publisher** button.
+- **Products:** the **Make videos for this product** box is at the top of a product's page (moved there 2026-12-08), above the details and photos.
 - **All videos:** every finished video.
 - **Ad Research (new, `/research`):** see below.
 
