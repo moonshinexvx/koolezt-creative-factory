@@ -207,15 +207,29 @@ export function buildServer(runtime: Runtime = createRuntime()) {
     const focus = `${ad.analysis.productIdea}\nHook ideas: ${ad.analysis.hookLines.join(" / ")}`.slice(0, 5000);
     return runtime.service.updateProduct(product.id, { name: product.name, slug: product.slug, description: product.description, claims: product.claims, defaultCta: product.defaultCta, creativeNotes: focus, assets: product.assets, ...(product.personalizationVisualAuthority ? { personalizationVisualAuthority: product.personalizationVisualAuthority } : {}) });
   });
-  // Breed fact videos: add a breed (starts one paid research run), research again, approve the fact sheet, remove.
+  // Breed fact videos: the breed list, the weekly plan, research (paid, one run per click or per planned week) and script approval.
   const breedId = (request: FastifyRequest) => z.string().uuid().parse((request.params as { id: string }).id);
-  app.get("/api/breed-videos", async () => ({ ...runtime.breedVideos.status(), items: await runtime.breedVideos.list() }));
+  const species = z.enum(["DOG", "CAT"]);
+  app.get("/api/breed-videos", async () => ({ ...(await runtime.breedVideos.status()), items: await runtime.breedVideos.list() }));
   app.post("/api/breed-videos", async (request) => {
-    const input = body(z.object({ species: z.enum(["DOG", "CAT"]), breed: z.string().min(1).max(120) }), request.body);
+    const input = body(z.object({ species, breed: z.string().min(1).max(120) }), request.body);
     return runtime.breedVideos.add(input.species, input.breed, actor(request));
   });
+  app.post("/api/breed-videos/list", async (request) => {
+    const input = body(z.object({ species, names: z.string().min(1).max(20_000) }), request.body);
+    return runtime.breedVideos.addList(input.species, input.names, actor(request));
+  });
+  app.put("/api/breed-videos/schedule", async (request) => {
+    ownerOnly(request);
+    const input = body(z.object({ enabled: z.boolean(), perWeek: z.number().int().min(1).max(7) }), request.body);
+    return runtime.breedVideos.setSchedule(input);
+  });
+  app.post("/api/breed-videos/:id/start", async (request) => runtime.breedVideos.startNow(breedId(request)));
   app.post("/api/breed-videos/:id/research", async (request) => runtime.breedVideos.researchAgain(breedId(request)));
-  app.post("/api/breed-videos/:id/approve", async (request) => runtime.breedVideos.approve(breedId(request), actor(request)));
+  app.post("/api/breed-videos/:id/scripts/:index/approve", async (request) => {
+    const index = z.coerce.number().int().min(0).max(9).parse((request.params as { index: string }).index);
+    return runtime.breedVideos.approveScript(breedId(request), index, actor(request));
+  });
   app.delete("/api/breed-videos/:id", async (request) => { await runtime.breedVideos.remove(breedId(request)); return { removed: true }; });
   app.get("/api/videos/:id/download",async(request,reply)=>{const video=await runtime.winnerVideoStore.getVideo((request.params as{id:string}).id);if(video.status!=="READY"||!video.outputAssetId)throw new DomainError("VIDEO_NOT_READY","This video is not ready yet.");const asset=await runtime.storage.getAsset(video.outputAssetId);const filename=`${video.plan.title.replace(/[^A-Za-z0-9._ -]/g,"").trim().replace(/\s+/g,"-").slice(0,80)||"video"}.mp4`;if(asset.storageProvider==="s3"&&runtime.durableMediaStore){const reference=await runtime.durableMediaStore.getDownloadReference(asset.id,{downloadFilename:filename});return reply.redirect(reference.url);}return reply.header("Content-Type","video/mp4").header("Content-Disposition",`attachment; filename="${filename}"`).send(Buffer.from(await runtime.storage.read(asset.storageKey)));});
 

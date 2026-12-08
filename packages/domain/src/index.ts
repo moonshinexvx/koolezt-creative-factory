@@ -1392,12 +1392,15 @@ export interface AdResearchRepository {
 export type BreedSpecies = "DOG" | "CAT";
 export const BREED_FACT_TOPICS = ["ORIGIN", "HISTORY", "SIZE", "LIFESPAN", "COAT", "TEMPERAMENT", "CARE", "HEALTH", "FUN_FACT"] as const;
 export type BreedFactTopic = (typeof BREED_FACT_TOPICS)[number];
-/** VERIFIED: two sources on different websites agree. Anything else never reaches the script. */
+/** VERIFIED: two sources on different websites agree. Anything else never reaches a script. */
 export type BreedFactStatus = "VERIFIED" | "ONE_SOURCE" | "CONFLICT";
 export type BreedSource = Readonly<{ url: string; title: string }>;
 export type BreedFact = Readonly<{ id: string; topic: BreedFactTopic; fact: string; sources: readonly BreedSource[]; status: BreedFactStatus; note?: string }>;
 export type BreedScriptBeat = Readonly<{ text: string; factIds: readonly string[] }>;
+/** One 15-second video about the breed; a breed gets three, each on different facts. */
 export type BreedScript = Readonly<{
+  /** What this video is about, e.g. "Where they come from". */
+  angle: string;
   hook: string;
   beats: readonly BreedScriptBeat[];
   ending: string;
@@ -1405,52 +1408,68 @@ export type BreedScript = Readonly<{
   productId?: string;
   words: number;
   seconds: number;
+  /** Lines left out: their fact was not verified, or an earlier script already used it. */
+  dropped: readonly string[];
+  approvedBy?: string;
+  approvedAt?: string;
 }>;
 export type BreedFactSheet = Readonly<{
   breed: string;
   species: BreedSpecies;
   facts: readonly BreedFact[];
-  script: BreedScript;
-  /** Script lines dropped because they used a fact that was not verified. */
-  droppedBeats: readonly string[];
+  scripts: readonly BreedScript[];
+  /** Scripts not kept because too few of their lines used checked, unused facts. */
+  skippedScripts: readonly Readonly<{ angle: string; reason: string }>[];
   /** Every page the agent actually opened or found in a search. */
   sourcesSeen: number;
 }>;
-export type BreedResearchUsage = Readonly<{ model: string; inputTokens: number; outputTokens: number; cacheReadTokens: number; webSearches: number; webFetches: number }>;
 /** What Claude hands back before the checks: every claim with the pages it came from. */
 export type BreedResearchDraft = Readonly<{
   facts: readonly Readonly<{ id: string; topic: BreedFactTopic; fact: string; sourceUrls: readonly string[]; agreement: "AGREE" | "DISAGREE" | "ONE_SOURCE"; note?: string }>[];
-  script: Readonly<{ hook: string; beats: readonly BreedScriptBeat[]; ending: string; productId?: string }>;
+  scripts: readonly Readonly<{ angle: string; hook: string; beats: readonly BreedScriptBeat[]; ending: string; productId?: string }>[];
 }>;
-export type BreedVideoStatus = "PENDING" | "RUNNING" | "READY" | "FAILED" | "APPROVED";
+export type BreedResearchUsage = Readonly<{ model: string; inputTokens: number; outputTokens: number; cacheReadTokens: number; webSearches: number; webFetches: number }>;
+/** QUEUED: on the list for a later week. PENDING: waiting for the worker. APPROVED: every script approved. */
+export type BreedVideoStatus = "QUEUED" | "PENDING" | "RUNNING" | "READY" | "FAILED" | "APPROVED";
 export type BreedVideo = Readonly<{
   id: string;
   species: BreedSpecies;
   breed: string;
   status: BreedVideoStatus;
+  /** Place on the list; the weekly plan takes the lowest QUEUED first. */
+  position: number;
+  /** ISO week (2026-W50) the weekly plan started it, when it did. */
+  scheduledWeek?: string;
   factSheet?: BreedFactSheet;
   error?: string;
   usage?: BreedResearchUsage;
   requestedBy: string;
-  approvedBy?: string;
-  approvedAt?: string;
   createdAt: string;
   updatedAt: string;
 }>;
+/** The weekly plan: when on, the worker starts `perWeek` breeds from the list each ISO week (UTC). */
+export type BreedSchedule = Readonly<{ enabled: boolean; perWeek: number }>;
 export interface BreedVideoRepository {
-  /** Adds a breed waiting for research; a breed already listed for the species is refused. */
-  create(input: Readonly<{ species: BreedSpecies; breed: string; requestedBy: string }>, timestamp: string): Promise<BreedVideo>;
+  /** Adds breeds in order; a breed already listed for the species is skipped. */
+  add(inputs: readonly Readonly<{ species: BreedSpecies; breed: string; requestedBy: string }>[], status: "QUEUED" | "PENDING", timestamp: string): Promise<Readonly<{ added: readonly BreedVideo[]; existing: readonly string[] }>>;
   list(): Promise<readonly BreedVideo[]>;
   get(id: string): Promise<BreedVideo>;
+  /** Moves a QUEUED breed to PENDING (research now). */
+  start(id: string, timestamp: string): Promise<BreedVideo>;
+  /** Starts QUEUED breeds, lowest position first, until `perWeek` breeds carry this week; returns how many it started. */
+  startWeekly(week: string, perWeek: number, timestamp: string): Promise<number>;
   /** Marks the oldest waiting breed as RUNNING and returns it. */
   claimNext(timestamp: string): Promise<BreedVideo | undefined>;
   finish(id: string, outcome: Readonly<{ factSheet: BreedFactSheet; usage: BreedResearchUsage } | { error: string; usage?: BreedResearchUsage }>, timestamp: string): Promise<void>;
-  /** Queues the research again (clears an approval); refused while it runs. */
+  /** Replaces the fact sheet of a READY or APPROVED breed (script approvals) only if nobody changed it since `updatedAt`. */
+  saveSheet(id: string, updatedAt: string, factSheet: BreedFactSheet, status: "READY" | "APPROVED", timestamp: string): Promise<BreedVideo>;
+  /** Queues the research again; refused while it waits or runs. */
   queue(id: string, timestamp: string): Promise<void>;
-  approve(id: string, actor: string, timestamp: string): Promise<BreedVideo>;
   remove(id: string): Promise<void>;
   /** Research cut off by a restart is failed, never repeated automatically (it is a paid call). */
   failInterrupted(timestamp: string): Promise<number>;
+  schedule(): Promise<BreedSchedule>;
+  setSchedule(schedule: BreedSchedule): Promise<BreedSchedule>;
 }
 
 export class DomainError extends Error {

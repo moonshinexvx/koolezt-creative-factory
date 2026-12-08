@@ -24,3 +24,15 @@
 .breed-note{font-size:13px!important;color:#7a4510;background:#fdf0e1;padding:6px 8px;border-radius:6px}
 .breed-fact ul{margin:0;padding-left:16px;font-size:12px;display:grid;gap:2px}
 .breed-fact li{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.breed-plan{display:grid;gap:4px;padding:10px 12px;border:1px solid #d3dae3;border-radius:8px;background:#f8fafc}
+.breed-plan h3{margin:0;font-size:14px}
+.breed-plan p{margin:0}
+.breed-plan-controls{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+.breed-form textarea{width:100%;box-sizing:border-box;padding:7px 8px;border:1px solid #b7c2d1;border-radius:6px;font:inherit}
+.breed-form summary,.breed-queue summary{cursor:pointer;font-size:13px;color:#1d4f86}
+.breed-group{margin:10px 0 0;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:#4a5f7d}
+.breed-scripts{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+.breed-script h3{font-size:15px}
+.breed-script.approved{border-color:#b6dcc3;background:#f4faf6}
+.breed-approved{margin:0;font-size:13px;color:#1f5f3a}
+.breed-state.s-queued{color:#6b7a8f}

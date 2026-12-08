@@ -1,5 +1,5 @@
 import { DomainError } from "@koolezt/domain";
-import type { BreedFact, BreedFactSheet, BreedResearchDraft, BreedResearchUsage, BreedSource, BreedSpecies, BreedVideo, BreedVideoRepository, Product } from "@koolezt/domain";
+import type { BreedFact, BreedFactSheet, BreedResearchDraft, BreedResearchUsage, BreedSchedule, BreedScript, BreedSource, BreedSpecies, BreedVideo, BreedVideoRepository, Product } from "@koolezt/domain";
 
 export type BreedProduct = Readonly<{ id: string; name: string; description: string }>;
 export type BreedResearchResult = Readonly<{ draft: BreedResearchDraft; sources: readonly BreedSource[]; usage: BreedResearchUsage }>;
@@ -10,13 +10,18 @@ export interface BreedResearcher {
 
 /** Spoken pace used to time a script: about 2.5 words a second for a clear voiceover. */
 export const BREED_WORDS_PER_SECOND = 2.5;
+/** A script needs at least this many checked lines to be kept. */
 export const BREED_MIN_BEATS = 2;
+export const BREED_SCRIPTS_PER_BREED = 3;
+export const BREED_LIST_LIMIT = 300;
 
 /** "French  Bulldog " to "French Bulldog"; only letters, spaces, hyphens, apostrophes, dots and brackets. */
 export function breedName(value: string): string {
   const name = value.normalize("NFC").replace(/\s+/g, " ").trim();
   if (name.length < 2 || name.length > 80 || !/^[\p{L}][\p{L}\p{M} '’.()-]*$/u.test(name)) throw new DomainError("BREED_NAME_INVALID", "Write the breed name with letters only, for example French Bulldog.");
-  return name;
+  // "jack russell terrier" to "Jack Russell Terrier"; a name with any capital is kept as written.
+  if (name !== name.toLowerCase()) return name;
+  return name.split(" ").map((word) => (["of", "and", "de", "du"].includes(word) ? word : word.charAt(0).toUpperCase() + word.slice(1))).join(" ");
 }
 
 const SECOND_LEVEL = new Set(["co", "com", "org", "net", "gov", "ac", "edu"]);
@@ -30,11 +35,23 @@ export function sourceSite(url: string): string | undefined {
   return labels.slice(-keep).join(".");
 }
 
+/** The ISO week of a moment in UTC, e.g. 2026-W50; weeks start on Monday. */
+export function isoWeek(date: Date): string {
+  const day = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const weekday = day.getUTCDay() || 7;
+  day.setUTCDate(day.getUTCDate() + 4 - weekday);
+  const yearStart = Date.UTC(day.getUTCFullYear(), 0, 1);
+  const week = Math.ceil(((day.getTime() - yearStart) / 86_400_000 + 1) / 7);
+  return `${day.getUTCFullYear()}-W${String(week).padStart(2, "0")}`;
+}
+
 const wordsOf = (text: string) => text.split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
 
 /**
  * Turns Claude's draft into the fact sheet the owner reviews. Only pages the agent really found count as sources;
- * a fact is VERIFIED when sources on two different websites agree, and a script line that leans on anything else is dropped.
+ * a fact is VERIFIED when sources on two different websites agree. A script line is kept only when every fact it uses
+ * is verified and no earlier script used it, so the three videos tell different things. A script left with too few
+ * lines is skipped; with no script left the run fails.
  */
 export function buildBreedFactSheet(input: Readonly<{ species: BreedSpecies; breed: string; draft: BreedResearchDraft; sources: readonly BreedSource[]; productIds: readonly string[] }>): BreedFactSheet {
   const seen = new Map(input.sources.map((source) => [source.url, source]));
@@ -49,35 +66,95 @@ export function buildBreedFactSheet(input: Readonly<{ species: BreedSpecies; bre
     facts.push({ id: item.id, topic: item.topic, fact: item.fact.trim(), sources, status, ...(item.note?.trim() ? { note: item.note.trim() } : {}) });
   }
   const verified = new Set(facts.filter((fact) => fact.status === "VERIFIED").map((fact) => fact.id));
-  const beats = input.draft.script.beats.filter((beat) => beat.text.trim() && beat.factIds.length > 0 && beat.factIds.every((id) => verified.has(id)));
-  const droppedBeats = input.draft.script.beats.filter((beat) => !beats.includes(beat)).map((beat) => beat.text);
-  if (beats.length < BREED_MIN_BEATS) throw new DomainError("BREED_FACTS_TOO_FEW", `Only ${beats.length} script line${beats.length === 1 ? "" : "s"} used facts that two websites agree on, so there is no script. Research again, or try the breed's other name.`);
-  const { hook, ending } = input.draft.script;
-  const words = wordsOf([hook, ...beats.map((beat) => beat.text), ending].join(" "));
-  const productId = input.draft.script.productId && input.productIds.includes(input.draft.script.productId) ? input.draft.script.productId : undefined;
-  return {
-    breed: input.breed, species: input.species, facts,
-    script: { hook: hook.trim(), beats: beats.map((beat) => ({ text: beat.text.trim(), factIds: [...beat.factIds] })), ending: ending.trim(), ...(productId ? { productId } : {}), words, seconds: Math.round((words / BREED_WORDS_PER_SECOND) * 10) / 10 },
-    droppedBeats, sourcesSeen: seen.size
-  };
+  const used = new Set<string>();
+  const scripts: BreedScript[] = [];
+  const skippedScripts: { angle: string; reason: string }[] = [];
+  for (const draft of input.draft.scripts.slice(0, BREED_SCRIPTS_PER_BREED)) {
+    const kept = draft.beats.filter((beat) => beat.text.trim() && beat.factIds.length > 0 && beat.factIds.every((id) => verified.has(id) && !used.has(id)));
+    const angle = draft.angle.trim() || `Video ${scripts.length + skippedScripts.length + 1}`;
+    if (kept.length < BREED_MIN_BEATS) { skippedScripts.push({ angle, reason: `Only ${kept.length} line${kept.length === 1 ? "" : "s"} used checked facts that no other video uses.` }); continue; }
+    for (const beat of kept) for (const id of beat.factIds) used.add(id);
+    const words = wordsOf([draft.hook, ...kept.map((beat) => beat.text), draft.ending].join(" "));
+    const productId = draft.productId && input.productIds.includes(draft.productId) ? draft.productId : undefined;
+    scripts.push({
+      angle, hook: draft.hook.trim(), beats: kept.map((beat) => ({ text: beat.text.trim(), factIds: [...beat.factIds] })), ending: draft.ending.trim(), ...(productId ? { productId } : {}),
+      words, seconds: Math.round((words / BREED_WORDS_PER_SECOND) * 10) / 10, dropped: draft.beats.filter((beat) => !kept.includes(beat)).map((beat) => beat.text)
+    });
+  }
+  if (!scripts.length) throw new DomainError("BREED_FACTS_TOO_FEW", "No script had enough facts that two websites agree on. Research again, or try the breed's other name.");
+  return { breed: input.breed, species: input.species, facts, scripts, skippedScripts, sourcesSeen: seen.size };
+}
+
+/** One breed per line; blank lines, "1." numbering and bullets are ignored. Returns the clean names and the lines that are not names. */
+export function parseBreedList(text: string): Readonly<{ names: readonly string[]; invalid: readonly string[] }> {
+  const names: string[] = [];
+  const invalid: string[] = [];
+  const keys = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    const raw = line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim();
+    if (!raw) continue;
+    let name: string;
+    try { name = breedName(raw); } catch { invalid.push(raw.slice(0, 80)); continue; }
+    if (keys.has(name.toLowerCase())) continue;
+    keys.add(name.toLowerCase());
+    names.push(name);
+  }
+  if (names.length > BREED_LIST_LIMIT) throw new DomainError("BREED_LIST_TOO_LONG", `Add at most ${BREED_LIST_LIMIT} breeds at a time.`);
+  return { names, invalid };
 }
 
 const usageOf = (error: unknown): BreedResearchUsage | undefined => (error && typeof error === "object" && "usage" in error ? (error as { usage?: BreedResearchUsage }).usage : undefined);
 
 /**
  * The Marketing Agent for breed fact videos: researches one breed (one paid Claude run with web search, never repeated
- * automatically), checks every fact against its sources and writes a short script the owner approves.
+ * automatically), checks every fact against its sources and writes three short scripts the owner approves one by one.
+ * The weekly plan starts the next breeds on the list; nothing else starts a paid run without a click.
  */
 export class BreedVideoService {
   constructor(private readonly d: Readonly<{ store: BreedVideoRepository; products: () => Promise<readonly Product[]>; researcher?: BreedResearcher; now?: () => Date }>) {}
 
-  private timestamp() { return (this.d.now?.() ?? new Date()).toISOString(); }
-  status() { return { claude: Boolean(this.d.researcher), ...(this.d.researcher ? { model: this.d.researcher.model } : {}) }; }
+  private date() { return this.d.now?.() ?? new Date(); }
+  private timestamp() { return this.date().toISOString(); }
+  private requireResearcher() { if (!this.d.researcher) throw new DomainError("BREED_RESEARCH_NOT_CONFIGURED", "Claude is not set up for breed research (ANTHROPIC_API_KEY)."); }
+
+  async status() {
+    return { claude: Boolean(this.d.researcher), ...(this.d.researcher ? { model: this.d.researcher.model } : {}), schedule: await this.d.store.schedule(), week: isoWeek(this.date()) };
+  }
   list() { return this.d.store.list(); }
 
+  /** One breed, researched now. */
   async add(species: BreedSpecies, breed: string, actor: string): Promise<BreedVideo> {
-    if (!this.d.researcher) throw new DomainError("BREED_RESEARCH_NOT_CONFIGURED", "Claude is not set up for breed research (ANTHROPIC_API_KEY).");
-    return this.d.store.create({ species, breed: breedName(breed), requestedBy: actor }, this.timestamp());
+    this.requireResearcher();
+    const name = breedName(breed);
+    const { added } = await this.d.store.add([{ species, breed: name, requestedBy: actor }], "PENDING", this.timestamp());
+    if (!added[0]) throw new DomainError("BREED_EXISTS", `${name} is already on the list.`);
+    return added[0];
+  }
+
+  /** A list of breeds, queued in order for the weekly plan; nothing is researched yet. */
+  async addList(species: BreedSpecies, text: string, actor: string) {
+    const { names, invalid } = parseBreedList(text);
+    const { added, existing } = await this.d.store.add(names.map((breed) => ({ species, breed, requestedBy: actor })), "QUEUED", this.timestamp());
+    return { added: added.length, existing, invalid };
+  }
+
+  /** Research a breed from the list now instead of waiting for its week. */
+  async startNow(id: string): Promise<BreedVideo> {
+    this.requireResearcher();
+    return this.d.store.start(id, this.timestamp());
+  }
+
+  async setSchedule(schedule: BreedSchedule) {
+    if (!Number.isInteger(schedule.perWeek) || schedule.perWeek < 1 || schedule.perWeek > 7) throw new DomainError("BREED_SCHEDULE_INVALID", "Choose 1 to 7 breeds a week.");
+    return this.d.store.setSchedule(schedule);
+  }
+
+  /** Starts this week's breeds when the weekly plan is on; returns how many it started. */
+  async runSchedule(): Promise<number> {
+    if (!this.d.researcher) return 0;
+    const schedule = await this.d.store.schedule();
+    if (!schedule.enabled) return 0;
+    return this.d.store.startWeekly(isoWeek(this.date()), schedule.perWeek, this.timestamp());
   }
 
   /** Researches the oldest waiting breed; false when nothing is waiting. */
@@ -98,15 +175,21 @@ export class BreedVideoService {
   }
 
   async researchAgain(id: string): Promise<BreedVideo> {
-    if (!this.d.researcher) throw new DomainError("BREED_RESEARCH_NOT_CONFIGURED", "Claude is not set up for breed research (ANTHROPIC_API_KEY).");
+    this.requireResearcher();
     await this.d.store.queue(id, this.timestamp());
     return this.d.store.get(id);
   }
 
-  async approve(id: string, actor: string): Promise<BreedVideo> {
+  /** Approves one script; the breed is APPROVED once every script is. */
+  async approveScript(id: string, index: number, actor: string): Promise<BreedVideo> {
     const item = await this.d.store.get(id);
-    if (item.status !== "READY" || !item.factSheet) throw new DomainError("BREED_NOT_READY", "Only a finished fact sheet can be approved.");
-    return this.d.store.approve(id, actor, this.timestamp());
+    const sheet = item.factSheet;
+    if ((item.status !== "READY" && item.status !== "APPROVED") || !sheet) throw new DomainError("BREED_NOT_READY", "Only a finished fact sheet can be approved.");
+    const script = sheet.scripts[index];
+    if (!script) throw new DomainError("BREED_SCRIPT_NOT_FOUND", "This script was not found.");
+    if (script.approvedAt) return item;
+    const scripts = sheet.scripts.map((entry, position) => (position === index ? { ...entry, approvedBy: actor, approvedAt: this.timestamp() } : entry));
+    return this.d.store.saveSheet(id, item.updatedAt, { ...sheet, scripts }, scripts.every((entry) => entry.approvedAt) ? "APPROVED" : "READY", this.timestamp());
   }
 
   remove(id: string) { return this.d.store.remove(id); }

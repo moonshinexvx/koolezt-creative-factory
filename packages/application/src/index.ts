@@ -48,7 +48,7 @@ export { CreativeDnaService, canonicalizeCreativeDna, selectedWinnerDnaSnapshot 
 export { isMetaVideoUrl, MetaWinnerService, performanceFromMeta } from "./meta-winners.js";
 export { canonicalizeVideoPlan, missingVoiceEnding, normalizeEditedPlan, spreadScenePhotos, WinnerJobRunner, WinnerVideoService } from "./winner-videos.js";
 export { factsFrom, htmlToText, StoreProductImporter } from "./store-import.js";
-export { BREED_MIN_BEATS, BREED_WORDS_PER_SECOND, BreedVideoService, breedName, buildBreedFactSheet, sourceSite } from "./breed-videos.js";
+export { BREED_LIST_LIMIT, BREED_MIN_BEATS, BREED_SCRIPTS_PER_BREED, BREED_WORDS_PER_SECOND, BreedVideoService, breedName, buildBreedFactSheet, isoWeek, parseBreedList, sourceSite } from "./breed-videos.js";
 export type { BreedProduct, BreedResearcher, BreedResearchResult } from "./breed-videos.js";
 export { AdResearchService, adStrength, landingImage, landingUrl, parseResearchTab, researchDate } from "./ad-research.js";
 export type { AdResearchView, AdStrength } from "./ad-research.js";

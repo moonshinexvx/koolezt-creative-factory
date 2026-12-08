@@ -86,13 +86,16 @@ researchSyncTimer.unref();
 const researchQueueTimer = setInterval(() => void researchStart.then(() => runAdResearch(false)), Number(process.env.AD_RESEARCH_POLL_MS ?? "20000"));
 researchQueueTimer.unref();
 
-// Breed fact videos: research waits for a click in the app; one breed at a time. A run cut off by a restart is
-// marked failed, not repeated, because it is a paid call.
+// Breed fact videos: research starts from a click in the app or from the weekly plan (the next breeds on the list
+// once per week, when the owner has switched it on); one breed at a time. A run cut off by a restart is marked
+// failed, not repeated, because it is a paid call.
 let breedRunning = false;
 const runBreedResearch = async () => {
   if (breedRunning) return;
   breedRunning = true;
   try {
+    const started = await runtime.breedVideos.runSchedule();
+    if (started) console.info("weekly breed plan started research", { started });
     while (!stopping && await runtime.breedVideos.researchNext()) { /* one breed at a time */ }
   } catch (error) {
     console.error("breed research failed", { errorName: error instanceof Error ? error.name : "UnknownError" });

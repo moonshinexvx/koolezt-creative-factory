@@ -20,7 +20,7 @@ This is the current state for the agent taking over. The older sections below de
 - **Products:** the **Make videos for this product** box is at the top of a product's page (moved there 2026-12-08), above the details and photos. Every scrolling column ends with extra space (`style.css`), so its last item can be scrolled above the Windows taskbar when the browser window reaches under it.
 - **All videos:** every finished video.
 - **Ad Research (new, `/research`):** see below.
-- **Breed videos (new, `/breeds`):** dog and cat breed fact videos; step 1 (Marketing Agent) is built, see below.
+- **Breed videos (new, `/breeds`):** dog and cat breed fact videos, three per breed, with a weekly plan; step 1 (Marketing Agent) is built, see below.
 
 ### Ad Research (deployed 2026-12-06)
 - **Source:** Muse fills one tab per week (`Week DD-MM`) of winning **US** ads from the Meta Ad Library in Google Sheet `18g_WkfnhZR6psPFdjB5F-kzEadWjdBQDLgQ29AxnJ5I`.
@@ -39,18 +39,35 @@ This is the current state for the agent taking over. The older sections below de
 - **First run (2026-12-06):** 22 ads from "Week 07-12" were read and analyzed. Code: `packages/*/src/ad-research.ts`, `apps/web/src/research.tsx`, `tests/ad-research.test.ts`.
 
 ### Breed fact videos, step 1: Marketing Agent (branch `claude/breed-fact-videos`, 2026-12-08)
-Engagement videos about one dog or cat breed in a papercut 3D style. The **Marketing Agent** finds and checks the facts and writes the script; the owner approves; then the **Creator Agent** (step 2, not built yet) builds the papercut scene with Claude, Three.js and the `xikhar/papercraft` skill, and the PC records it.
-- **Page:** **Breed videos** (`/breeds`). Pick Dog or Cat, type the breed, **Research this breed**. Each breed appears once per animal (`breed_videos`, migration 0033).
-- **Research (one paid run, never repeated automatically):** the worker takes one waiting breed at a time (`BREED_RESEARCH_POLL_MS`, 10 s).
-  - Call 1: Claude (`CLAUDE_BREED_MODEL`, default `claude-opus-5-5`, effort `CLAUDE_BREED_EFFORT`, default medium) with web search (at most 8) and web fetch (at most 6). It prefers breed clubs and registries (AKC, The Kennel Club, FCI, CFA, TICA), vet schools and encyclopedias, and writes notes with the URL after each claim. A paused turn (`pause_turn`) is resumed up to 3 times.
-  - Call 2: the same model without tools and with structured output turns the notes into 6–14 facts and a script. Its `sourceUrls` must come from the pages the search really returned (an enum built from the search and fetch results), so a URL Claude writes from memory is impossible.
-- **Fact check in code (`buildBreedFactSheet`):** a fact is **VERIFIED** only when Claude marks it AGREE *and* its sources are on two different websites (`vet.cornell.edu` and `cornell.edu` count as one). Disagreeing sources become **CONFLICT** (with both versions in a note); anything else is **ONE_SOURCE**. Script lines that use an unverified fact are dropped and listed; with fewer than 2 checked lines the run fails instead of making a thin script.
-- **Script:** hook (no fact claims), 3–4 one-fact lines, ending (a follow/comment prompt, or a soft pointer to a Koolezt product when one suits the breed's owners). It is timed at 2.5 spoken words a second, aiming at about 15 s. Truth rules apply.
-- **Cost:** the page shows what each run used (Claude tokens at list price, plus the number of web searches and pages read). Expected: well under $1 a breed.
-- **Approve:** **Approve facts and script** records who approved and when. **Research again** asks first and clears an approval. A run cut off by a restart is marked failed, not repeated.
-- **Why the two-source rule:** the example page the owner sent (a-z-animals.com French Bulldog) gave the lifespan as 5, 10–12 and 10–14 years and three different weights. Facts are rewritten in our words; no text, infographics or photos are copied from source sites.
-- Code: `packages/*/src/breed-videos.ts`, `packages/providers/src/breed-research.ts`, `apps/web/src/breeds.tsx`. Tests: `tests/breed-videos.test.ts` (fake Claude, no paid calls).
-- **Step 2 (next):** Creator Agent: one papercut Three.js template (intro, origin, size, personality, fun fact, ending) with a paper model per breed, recorded frame by frame by a headless browser on the PC at 1080x1920, then voice and music. Template once: about $3–8 of Claude; each breed after that: about $0.70–1.70.
+Engagement videos about dog and cat breeds in a papercut 3D style. A 15-second video can't hold a whole breed, so each breed gets **three videos**, each on different facts. The **Marketing Agent** finds and checks the facts and writes the three scripts. The owner approves each one. Then the **Creator Agent** (step 2, not built yet) builds the papercut scene with Claude, Three.js and the `xikhar/papercraft` skill, and the PC records it.
+- **Page:** **Breed videos** (`/breeds`). Breeds live in `breed_videos` (migration 0033), once per animal, in list order (`position`).
+  - **Add a list of breeds:** paste one per line. All-lowercase names are capitalized, and duplicates and non-names are reported. They are **queued** (nothing paid).
+  - **Research now:** research one breed right away, or take a queued breed out of its turn.
+- **Weekly plan** (`breed_video_schedule`, owner only, off until switched on): on each ISO week (UTC, Monday start), the worker starts the next `perWeek` queued breeds (1–3 in the app, 1–7 in the API). It marks them with `scheduled_week`, so a week never gets more than planned. A breed started with **Research now** does not count toward the week. **Pause the plan** stops it.
+- **Research (one paid run per breed, never repeated automatically):** the worker takes one waiting breed at a time (`BREED_RESEARCH_POLL_MS`, 10 s).
+  - **Call 1:** Claude with web search and web fetch.
+    - Model `CLAUDE_BREED_MODEL` (default `claude-opus-5-5`), effort `CLAUDE_BREED_EFFORT` (default medium).
+    - At most 10 searches and 8 page fetches.
+    - It prefers breed clubs and registries (AKC, The Kennel Club, FCI, CFA, TICA), vet schools and encyclopedias, and writes notes with the URL after each claim.
+    - A paused turn (`pause_turn`) is resumed up to 3 times.
+  - **Call 2:** the same model, without tools and with structured output, turns the notes into 12–20 facts and 3 scripts.
+    - `sourceUrls` must come from the pages the search really returned (an enum built from the search and fetch results), so a URL Claude writes from memory is impossible.
+- **Fact check in code (`buildBreedFactSheet`):**
+  - **VERIFIED:** Claude marks the fact AGREE *and* its sources are on two different websites (`vet.cornell.edu` and `cornell.edu` count as one).
+  - **CONFLICT:** the sources disagree; both versions go in a note.
+  - **ONE_SOURCE:** anything else.
+  - A script line is kept only when every fact it uses is verified and no earlier script used it, so the three videos never repeat a fact.
+  - A script with fewer than 2 kept lines is skipped and its reason is shown. With no script left, the run fails.
+- **Scripts:**
+  - Each has an angle (for example "Where they come from"), a hook with no fact claims, 3–4 one-fact lines, and an ending.
+  - The ending is a follow/comment prompt, or a soft pointer to a Koolezt product when one suits the breed's owners.
+  - Each is timed at 2.5 spoken words a second, aiming at about 15 s. Truth rules apply.
+- **Approve:** each script has its own **Approve video N**, which records who approved it and when (inside `fact_sheet`, saved only if nobody changed the sheet in between). The breed shows **All approved** once every script is. **Research again** asks first and replaces the facts, scripts and approvals. A run cut off by a restart is marked failed, not repeated.
+- **Cost:** the page shows what each run used (Claude tokens at list price, plus web searches and pages read). Expected: under $1 a breed, so about $1 a week with one breed a week.
+- **Why the two-source rule:** the example page the owner sent (a-z-animals.com French Bulldog) gave the lifespan as 5, 10–12 and 10–14 years, and three different weights. Facts are rewritten in our words; no text, infographics or photos are copied from source sites.
+- **The owner's list (2026-12-08):** 97 lines became 89 breeds once duplicates and other names for the same breed were merged (husky = Siberian Husky, blue heeler = Australian Cattle Dog, bull dog = English Bulldog, Doberman = Doberman Pinscher, English Mastiff = Mastiff, American Cocker Spaniel = Cocker Spaniel) and spellings fixed (Papillon, Chow Chow, Chinese Shar-Pei, Soft Coated Wheaten Terrier, Pembroke Welsh Corgi, American Pit Bull Terrier, Standard Schnauzer). Mixes such as Goldendoodle have no breed standard, so expect fewer checked facts for them.
+- Code: `packages/*/src/breed-videos.ts`, `packages/providers/src/breed-research.ts`, `apps/web/src/breeds.tsx`. Tests: `tests/breed-videos.test.ts` (fake Claude, no paid calls). The Postgres store and the migration were also run against PGlite (Postgres in WebAssembly), since there is no local Postgres.
+- **Step 2 (next):** the Creator Agent. One papercut Three.js template (intro, fact scenes, ending) with a paper model per breed, recorded frame by frame by a headless browser on the PC at 1080x1920, then voice and music. Three videos a breed reuse the same paper model. Template once: about $3–8 of Claude. Each breed after that: about $0.70–1.70 for the model, plus a little per video.
 
 ### Video engine: motion pack, step A (branch `claude/motion-pack`, 2026-12-08)
 Everything is in the shared renderer `packages/media/src/plan-video-renderer.ts`, so it renders the same on the VPS and on a future desktop worker. Plans keep their data shape; the new fields are optional, so older plans render as before (with easing).
@@ -89,7 +106,7 @@ sudo systemctl restart koolezt-creative-api koolezt-creative-worker && echo DEPL
 - Health check: `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3100/health` should print `200`. Production sets `APP_PORT=3100`; port 3000 is only the local-development default.
 
 ### Tests (state on 2026-12-08)
-- `pnpm typecheck` and `pnpm test` pass (335 tests on `claude/breed-fact-videos`; the 24 skipped are opt-in paid/integration tests).
+- `pnpm typecheck` and `pnpm test` pass (336 tests on `claude/breed-fact-videos`; the 24 skipped are opt-in paid/integration tests).
 - The caption-render tests in `tests/winner-videos.test.ts` need an FFmpeg with the `drawtext` filter. The FFmpeg bundled in `ffmpeg-static` has none, so `tests/support/ffmpeg.ts` picks, in order: `FFMPEG_PATH`, a system FFmpeg with `drawtext` (`/usr/bin`, `/usr/local/bin`, `/opt/homebrew/bin`), then `ffmpeg-static`. The VPS finds `/usr/bin/ffmpeg` (6.1) on its own; production renders with that same FFmpeg.
 - On the owner's Mac, a full static FFmpeg 9.1 from evermeet.cx is at `~/.local/ffmpeg/ffmpeg`. Run tests there with `FFMPEG_PATH=$HOME/.local/ffmpeg/ffmpeg pnpm test`. (evermeet's `getrelease` download API was removed in 2026; use the direct `ffmpeg-<version>.zip` link from https://evermeet.cx/ffmpeg/.)
 - The caption font is chosen per platform: DejaVu Sans Bold on Linux, Arial Bold on Windows, and Arial Bold (`/System/Library/Fonts/Supplemental/Arial Bold.ttf`) on macOS, so render tests can run on a Mac.
