@@ -47,7 +47,9 @@ sudo systemctl restart koolezt-creative-api koolezt-creative-worker && echo DEPL
 - Health check: `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3100/health` should print `200`. Production sets `APP_PORT=3100`; port 3000 is only the local-development default.
 
 ### Tests (state on 2026-12-08)
-- `pnpm typecheck` passes. `pnpm test` passes except **5 tests in `tests/winner-videos.test.ts`** that render captions for real. They fail on every machine, the VPS included: the tests use the FFmpeg bundled in `ffmpeg-static`, which has no `drawtext` filter. Production is not affected, because the worker renders with the system FFmpeg (`/usr/bin/ffmpeg`, which has `drawtext`).
+- `pnpm typecheck` and `pnpm test` pass (304 tests; the 24 skipped are opt-in paid/integration tests).
+- The caption-render tests in `tests/winner-videos.test.ts` need an FFmpeg with the `drawtext` filter. The FFmpeg bundled in `ffmpeg-static` has none, so `tests/support/ffmpeg.ts` picks, in order: `FFMPEG_PATH`, a system FFmpeg with `drawtext` (`/usr/bin`, `/usr/local/bin`, `/opt/homebrew/bin`), then `ffmpeg-static`. The VPS finds `/usr/bin/ffmpeg` (6.1) on its own; production renders with that same FFmpeg.
+- On the owner's Mac, a full static FFmpeg 9.1 from evermeet.cx is at `~/.local/ffmpeg/ffmpeg`. Run tests there with `FFMPEG_PATH=$HOME/.local/ffmpeg/ffmpeg pnpm test`. (evermeet's `getrelease` download API was removed in 2026; use the direct `ffmpeg-<version>.zip` link from https://evermeet.cx/ffmpeg/.)
 - The caption font is chosen per platform: DejaVu Sans Bold on Linux, Arial Bold on Windows, and Arial Bold (`/System/Library/Fonts/Supplemental/Arial Bold.ttf`) on macOS, so render tests can run on a Mac.
 - The winner-video test harness reports a CPU load of 0 unless a test sets one. Without that, renders were skipped as "server busy" whenever the test machine's load was above 2.5.
 
@@ -63,7 +65,6 @@ sudo systemctl restart koolezt-creative-api koolezt-creative-worker && echo DEPL
 - Muse should always fill **Landing page** (only 5 of 22 had one), so cards get pictures.
 - Phase 2 (agreed, not started): per-scene motion with the Kling / Seedance API, and a feedback loop from Meta results.
 - `pnpm lint` has two older errors: `apps/api/src/publisher.ts` (`no-explicit-any`) and `packages/application/src/winner-videos.ts` (`prefer-const`).
-- Make the caption-render tests use a `drawtext`-capable FFmpeg (see Tests above).
 
 ## Current implementation status
 

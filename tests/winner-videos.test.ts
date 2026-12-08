@@ -10,10 +10,11 @@ import { FakeExternalMediaDeliveryProvider, InlineCompositionOutputIngestor, Loc
 import { FakeCompositionProvider, FakeCreativeProvider, FakeSceneImageProvider, FakeVideoGenerationProvider, FakeVoiceProvider } from "@koolezt/providers";
 import { sceneImagePrompt } from "@koolezt/domain";
 import type { CreativeBrief, CreativeDnaPreprocessor } from "@koolezt/domain";
+import { captionFfmpegPath } from "./support/ffmpeg.js";
 import { CREATIVE_BRIEF_INSTRUCTIONS, VIDEO_SCRIPT_INSTRUCTIONS, winnerSourceOf } from "../packages/providers/src/creative-contract.js";
 
 const architecture = process.arch === "arm64" ? "arm64" : "x64";
-const ffmpeg = resolve(`node_modules/ffmpeg-static/ffmpeg${process.platform === "win32" ? ".exe" : ""}`);
+const ffmpeg = captionFfmpegPath();
 const ffprobe = resolve(`node_modules/ffprobe-static/bin/${process.platform}/${architecture}/ffprobe${process.platform === "win32" ? ".exe" : ""}`);
 const preprocessor: CreativeDnaPreprocessor = { async preprocess() { return { mediaMetadata: { durationMs: 15_000, width: 720, height: 1280, hasAudio: true, mimeType: "video/mp4" }, frames: [{ timestampMs: 0, mimeType: "image/jpeg", bytesBase64: "a", sha256: "f" }] }; } };
 
