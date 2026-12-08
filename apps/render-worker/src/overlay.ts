@@ -5,7 +5,9 @@ export const TOP_SAFE_Y_RATIO = 0.14;
 export const CTA_SAFE_Y_RATIO = 0.78;
 export const DEFAULT_RENDER_FONT_PATH = process.platform === "win32"
   ? `${process.env.WINDIR ?? process.env.SystemRoot ?? "C:\\Windows"}\\Fonts\\arialbd.ttf`
-  : "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
+  : process.platform === "darwin"
+    ? "/System/Library/Fonts/Supplemental/Arial Bold.ttf"
+    : "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
 
 type TextPlacement = "HEADLINE" | "CTA";
 export type OverlayLayout = Readonly<{

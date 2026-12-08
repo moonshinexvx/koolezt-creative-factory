@@ -166,7 +166,10 @@ export function buildPlanVideoArguments(input: Readonly<{
 }
 
 export function defaultRenderFontPath(): string {
-  return process.platform === "win32" ? "C:\\Windows\\Fonts\\arialbd.ttf" : "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
+  if (process.platform === "win32") return "C:\\Windows\\Fonts\\arialbd.ttf";
+  // macOS has no DejaVu; Arial Bold ships with every install. Lets render tests run on a Mac.
+  if (process.platform === "darwin") return "/System/Library/Fonts/Supplemental/Arial Bold.ttf";
+  return "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
 }
 
 function runProcess(command: string, args: readonly string[], timeoutMs: number): Promise<string> {

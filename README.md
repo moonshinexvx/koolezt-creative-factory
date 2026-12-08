@@ -44,7 +44,12 @@ sudo systemctl restart koolezt-creative-api koolezt-creative-worker && echo DEPL
 ```
 - Back up `.env.production` before editing it (`cp .env.production .env.production.bak-YYYYMMDD`). Never print secrets; check keys with `grep -c '^NAME=' .env.production`.
 - Before a migration that removes data, run `pnpm db:migrate:dry-run` and take a `pg_dump` backup.
-- Health check: `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/health` (the API answers 308 over plain http).
+- Health check: `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3100/health` should print `200`. Production sets `APP_PORT=3100`; port 3000 is only the local-development default.
+
+### Tests (state on 2026-12-08)
+- `pnpm typecheck` passes. `pnpm test` passes except **5 tests in `tests/winner-videos.test.ts`** that render captions for real. They fail on every machine, the VPS included: the tests use the FFmpeg bundled in `ffmpeg-static`, which has no `drawtext` filter. Production is not affected, because the worker renders with the system FFmpeg (`/usr/bin/ffmpeg`, which has `drawtext`).
+- The caption font is chosen per platform: DejaVu Sans Bold on Linux, Arial Bold on Windows, and Arial Bold (`/System/Library/Fonts/Supplemental/Arial Bold.ttf`) on macOS, so render tests can run on a Mac.
+- The winner-video test harness reports a CPU load of 0 unless a test sets one. Without that, renders were skipped as "server busy" whenever the test machine's load was above 2.5.
 
 ### Working rules agreed with the user
 - Work in a local clone on a `claude/*` branch. Never commit to `deploy/*`, `codex/*` or `feat/*`, never force-push, and don't edit files on the VPS. Ask before any deploy or merge.
@@ -57,7 +62,8 @@ sudo systemctl restart koolezt-creative-api koolezt-creative-worker && echo DEPL
 - Merge `claude/claude-creative-provider` into main once the user agrees.
 - Muse should always fill **Landing page** (only 5 of 22 had one), so cards get pictures.
 - Phase 2 (agreed, not started): per-scene motion with the Kling / Seedance API, and a feedback loop from Meta results.
-- `pnpm lint` has one older error in `apps/api/src/publisher.ts` (`no-explicit-any`).
+- `pnpm lint` has two older errors: `apps/api/src/publisher.ts` (`no-explicit-any`) and `packages/application/src/winner-videos.ts` (`prefer-const`).
+- Make the caption-render tests use a `drawtext`-capable FFmpeg (see Tests above).
 
 ## Current implementation status
 
