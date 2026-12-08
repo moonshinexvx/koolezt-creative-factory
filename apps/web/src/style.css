@@ -8,3 +8,10 @@
 .publisher-send label{display:grid;gap:4px}
 .publisher-send label.check{display:flex;align-items:center;gap:6px}
 .publisher-send .link-button{margin-left:6px;padding:0;border:none;background:none;color:#1d4f86;text-decoration:underline;cursor:pointer}
+
+/* When the browser window reaches under the Windows taskbar, the bottom of each column is hidden. Extra space at the end of
+   every scrolling column lets its last item scroll up into view. */
+.workspace-panel,.plan-panel{padding-bottom:max(160px,20vh)!important}
+.project-list,.winner-list{padding-bottom:max(120px,15vh)}
+.project-browser{overflow:auto}
+.global-sidebar{padding-bottom:max(90px,10vh)}
