@@ -58,24 +58,50 @@ export class GoogleSheetsReader {
 
 export type ResearchProduct = Readonly<{ id: string; name: string; description: string; focus?: string }>;
 
-const text = (description: string, maxLength: number) => ({ type: "string", description, minLength: 1, maxLength });
+// Structured outputs do not enforce length or item limits, so each description states its limit in words.
+const text = (description: string, maxLength: number) => ({ type: "string", description: `${description}. At most ${maxLength} characters.`, minLength: 1, maxLength });
 const analysisSchema = (productIds: readonly string[]) => ({
   type: "object", additionalProperties: false,
   required: ["whyItWorks", "hook", "angle", "emotion", "audience", "productId", "productIdea", "hookLines", "primaryText", "headline", "watchOut"],
   properties: {
-    whyItWorks: { type: "array", minItems: 2, maxItems: 4, description: "2-4 short reasons this ad most likely keeps selling, each tied to something in the ad", items: text("One reason, one sentence", 220) },
-    hook: text("What stops the scroll in the first seconds and why it works", 260),
+    whyItWorks: { type: "array", minItems: 2, maxItems: 4, description: "2 to 4 short reasons (never more than 4) this ad most likely keeps selling, each tied to something in the ad", items: text("One reason, one sentence", 220) },
+    hook: text("What stops the scroll in the first seconds and why it works, in 1-2 short sentences", 260),
     angle: text("The selling angle in a few words, e.g. 'Grief comfort keepsake'", 80),
     emotion: text("The main emotion it plays on", 60),
     audience: text("Who it is aimed at", 120),
     productId: { type: "string", enum: [...productIds, "none"], description: "The Koolezt product this idea fits best, or none" },
     productIdea: text("How to use this winning idea for that Koolezt product: the scene, the hook and the offer, in 2-4 sentences, ready as a video brief", 700),
-    hookLines: { type: "array", minItems: 3, maxItems: 5, description: "3-5 opening lines or on-screen texts for our product in the same style, each at most 12 words", items: text("One hook line", 90) },
-    primaryText: text("Facebook primary text for our product in the same style, at most 400 characters", 400),
-    headline: text("Ad headline for our product, at most 40 characters", 40),
-    watchOut: text("What not to copy: the competitor's brand, claims we cannot make, or Meta policy risks", 260)
+    hookLines: { type: "array", minItems: 3, maxItems: 5, description: "3 to 5 opening lines or on-screen texts (never more than 5) for our product in the same style, each at most 12 words", items: text("One hook line", 90) },
+    primaryText: text("Facebook primary text for our product in the same style", 400),
+    headline: text("Ad headline for our product", 40),
+    watchOut: text("What not to copy: the competitor's brand, claims we cannot make, or Meta policy risks, in 1-2 short sentences", 260)
   }
 });
+
+/** Shortens note text that only a person reads: at the last sentence end that keeps at least half of it, else at a word, with an ellipsis. */
+export function shortenNote(value: string, maxLength: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= maxLength) return trimmed;
+  const window = trimmed.slice(0, maxLength);
+  const sentenceEnd = Math.max(...[". ", "! ", "? "].map((mark) => window.lastIndexOf(mark)));
+  if (sentenceEnd >= maxLength * 0.5) return window.slice(0, sentenceEnd + 1);
+  const cut = trimmed.slice(0, maxLength - 1);
+  const space = cut.lastIndexOf(" ");
+  return `${(space >= maxLength * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,;:.-]+$/, "")}\u2026`;
+}
+
+// Notes a person reads are shortened and extra list items dropped; ad-ready text (headline, primaryText, each hook line) is never cut.
+const NOTE_LIMITS = { hook: 260, angle: 80, emotion: 60, audience: 120, productIdea: 700, watchOut: 260 } as const;
+
+/** Brings Claude's notes within the limits where that loses nothing important; whatever is left is still checked strictly. */
+export function fitResearchNotes(parsed: unknown): unknown {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return parsed;
+  const notes: Record<string, unknown> = { ...(parsed as Record<string, unknown>) };
+  for (const [field, limit] of Object.entries(NOTE_LIMITS)) if (typeof notes[field] === "string") notes[field] = shortenNote(notes[field] as string, limit);
+  if (Array.isArray(notes.whyItWorks)) notes.whyItWorks = notes.whyItWorks.slice(0, 4).map((reason) => (typeof reason === "string" ? shortenNote(reason, 220) : reason));
+  if (Array.isArray(notes.hookLines)) notes.hookLines = notes.hookLines.slice(0, 5);
+  return notes;
+}
 
 const SYSTEM = `You are a performance-marketing analyst for Koolezt, a US online shop. You study competitor ads that are still running in the US Meta Ad Library: an ad that keeps running for months is almost always profitable, and "Ad copies" above 1 means the advertiser is scaling it.
 You get one researched ad (what our researcher saw; the video itself is not available, so the hook text may be thin) and the list of Koolezt products.
@@ -109,6 +135,7 @@ export class ClaudeAdResearchAnalyst {
     const output = message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
     let parsed: unknown;
     try { parsed = JSON.parse(output); } catch { throw new DomainError("AD_RESEARCH_INVALID", "Claude returned notes that could not be read."); }
+    parsed = fitResearchNotes(parsed);
     const violation = schemaViolation(parsed, schema);
     if (violation) throw new DomainError("AD_RESEARCH_INVALID", `Claude's notes were outside the allowed format: ${violation}.`);
     return parsed as AdResearchAnalysis;

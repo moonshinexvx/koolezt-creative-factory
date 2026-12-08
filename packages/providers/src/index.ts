@@ -385,5 +385,5 @@ export class UnavailableCompositionProvider implements CompositionProvider {
   async submit(): Promise<ProviderSubmission> { throw new DomainError(this.configurationError.code, this.configurationError.message); }
   async getStatus(): Promise<ProviderJobStatus<CompositionOutput>> { throw new DomainError(this.configurationError.code, this.configurationError.message); }
 }
-export { ClaudeAdResearchAnalyst, GoogleSheetsReader } from "./ad-research.js";
+export { ClaudeAdResearchAnalyst, fitResearchNotes, GoogleSheetsReader, shortenNote } from "./ad-research.js";
 export type { GoogleServiceAccount, ResearchProduct, SheetTab } from "./ad-research.js";

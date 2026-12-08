@@ -3,7 +3,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { AdResearchService, adStrength, landingImage, landingUrl, parseResearchTab, researchDate } from "@koolezt/application";
 import { InMemoryAdResearchStore } from "@koolezt/infrastructure";
-import { ClaudeAdResearchAnalyst, GoogleSheetsReader } from "@koolezt/providers";
+import { ClaudeAdResearchAnalyst, fitResearchNotes, GoogleSheetsReader, shortenNote } from "@koolezt/providers";
 import type { AdResearchAnalysis, Product } from "@koolezt/domain";
 
 const header = ["No.", "Niche", "Advertiser", "Product", "Running since", "Months running", "Video length", "Hook (first 3 sec)", "Headline", "Main text", "Ad copies", "Landing page", "Platforms", "Ad link"];
@@ -130,6 +130,36 @@ describe("Ad Research providers", () => {
     expect(JSON.parse(requests[0].messages[0].content).kooleztProducts).toEqual([{ id: "p1", name: "LED Sign", facts: "Glows at night", focus: "White back plate" }]);
     const wrong = new ClaudeAdResearchAnalyst({ apiKey: "k", model: "m" }, { beta: { messages: { create: async () => ({ stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ ...analysis("p9") }) }] }) } } } as never);
     await expect(wrong.analyze(row!, [{ id: "p1", name: "LED Sign", description: "x" }])).rejects.toThrow("outside the allowed format");
+  });
+
+  it("keeps a card whose notes run a little long, as on 2026-12-06 (5 reasons, long hook, long watch-out)", async () => {
+    const longHook = "The first frame shows a stone with a dog's portrait in warm light, which stops anyone who has lost a pet. The caption speaks straight to the owner. It feels personal, quiet and sincere, so people stop scrolling and read the whole caption to the very end before they move on.";
+    const longWatchOut = "Do not copy Suzitee's name, wording or the stone design. Do not say the stone is handmade or weatherproof unless our product facts say so. Avoid implying a real customer story, and keep grief language gentle so the ad is not flagged by Meta for sensitive content.";
+    expect(longHook.length).toBeGreaterThan(260); expect(longWatchOut.length).toBeGreaterThan(260);
+    const long = { ...analysis("p1"), whyItWorks: ["One", "Two", "Three", "Four", "Five"], hook: longHook, watchOut: longWatchOut };
+    const analyst = new ClaudeAdResearchAnalyst({ apiKey: "k", model: "m" }, { beta: { messages: { create: async () => ({ stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(long) }] }) } } } as never);
+    const [row] = parseResearchTab(tab);
+    const notes = await analyst.analyze(row!, [{ id: "p1", name: "LED Sign", description: "x" }]);
+    expect(notes.whyItWorks).toEqual(["One", "Two", "Three", "Four"]);
+    expect(notes.hook.length).toBeLessThanOrEqual(260); expect(notes.hook).toMatch(/\.$/); expect(longHook.startsWith(notes.hook)).toBe(true);
+    expect(notes.watchOut.length).toBeLessThanOrEqual(260); expect(longWatchOut.startsWith(notes.watchOut)).toBe(true);
+    expect(notes.headline).toBe(analysis("p1").headline);
+  });
+
+  it("never cuts ad-ready text: a long headline, primary text or hook line still fails", async () => {
+    const [row] = parseResearchTab(tab);
+    for (const bad of [{ headline: "x".repeat(41) }, { primaryText: "y ".repeat(201) }, { hookLines: ["ok one", "ok two", "z".repeat(91)] }]) {
+      const analyst = new ClaudeAdResearchAnalyst({ apiKey: "k", model: "m" }, { beta: { messages: { create: async () => ({ stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ ...analysis("p1"), ...bad }) }] }) } } } as never);
+      await expect(analyst.analyze(row!, [{ id: "p1", name: "LED Sign", description: "x" }])).rejects.toThrow("outside the allowed format");
+    }
+    expect((fitResearchNotes({ ...analysis("p1"), hookLines: ["a", "b", "c", "d", "e", "f"] }) as AdResearchAnalysis).hookLines).toEqual(["a", "b", "c", "d", "e"]);
+  });
+
+  it("shortens a note at a sentence end, else at a word with an ellipsis, and leaves short notes alone", () => {
+    expect(shortenNote("  Short note.  ", 50)).toBe("Short note.");
+    expect(shortenNote("First sentence is here. Second one runs on and on.", 36)).toBe("First sentence is here.");
+    const cut = shortenNote("one two three four five six seven eight nine ten eleven", 30);
+    expect(cut.length).toBeLessThanOrEqual(30); expect(cut.endsWith("\u2026")).toBe(true); expect(cut).toBe("one two three four five six\u2026");
   });
 
   it("reads every tab of the sheet with the service account", async () => {
