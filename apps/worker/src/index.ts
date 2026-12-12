@@ -109,6 +109,27 @@ const breedStart = runtime.breedVideos.failInterrupted()
 const breedTimer = setInterval(() => void breedStart.then(runBreedResearch), Number(process.env.BREED_RESEARCH_POLL_MS ?? "10000"));
 breedTimer.unref();
 
+// Breed videos (Creator Agent): paper art and voices are made one at a time, only after a click in the app. Anything
+// cut off by a restart is failed, not repeated (paid). The video itself is recorded by a PC render worker.
+let papercutRunning = false;
+const runPapercut = async () => {
+  if (papercutRunning) return;
+  papercutRunning = true;
+  try {
+    while (!stopping && await runtime.breedPapercut.runArtOnce()) { /* one image at a time */ }
+    while (!stopping && await runtime.breedPapercut.prepareClipOnce()) { /* one video's voice at a time */ }
+  } catch (error) {
+    console.error("breed papercut failed", { errorName: error instanceof Error ? error.name : "UnknownError" });
+  } finally {
+    papercutRunning = false;
+  }
+};
+const papercutStart = runtime.breedPapercut.failInterrupted()
+  .then((count) => { if (count.art || count.clips) console.log("breed art or voice stopped by a restart", count); })
+  .catch(() => undefined);
+const papercutTimer = setInterval(() => void papercutStart.then(runPapercut), Number(process.env.BREED_PAPERCUT_POLL_MS ?? "5000"));
+papercutTimer.unref();
+
 let stopping = false;
 const shutdown = async () => {
   if (stopping) return;
@@ -121,8 +142,9 @@ const shutdown = async () => {
   clearInterval(researchSyncTimer);
   clearInterval(researchQueueTimer);
   clearInterval(breedTimer);
+  clearInterval(papercutTimer);
   // Let a running job finish its current step before closing the database pool.
-  while (jobLoopRunning || researchRunning || breedRunning) await new Promise((resolve) => setTimeout(resolve, 250));
+  while (jobLoopRunning || researchRunning || breedRunning || papercutRunning) await new Promise((resolve) => setTimeout(resolve, 250));
   await runtime.pool.end();
 };
 process.once("SIGTERM", () => void shutdown());

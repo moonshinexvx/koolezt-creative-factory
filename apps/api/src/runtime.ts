@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { PublisherClient } from "./publisher.js";
-import { AdResearchService, BreedVideoService, CompositionProviderRegistry, landingImage, CreativeDnaService, CreativeFactoryService, CreativeStrategyService, isMetaVideoUrl, MetaWinnerService, StoreProductImporter, VideoProviderRegistry, WinnerJobRunner, WinnerVideoService } from "@koolezt/application";
+import { AdResearchService, BreedPapercutService, BreedVideoService, CompositionProviderRegistry, landingImage, CreativeDnaService, CreativeFactoryService, CreativeStrategyService, isMetaVideoUrl, MetaWinnerService, StoreProductImporter, VideoProviderRegistry, WinnerJobRunner, WinnerVideoService } from "@koolezt/application";
 import { DomainError } from "@koolezt/domain";
-import { DesktopCompositionProvider, PostgresAdResearchStore, PostgresBreedVideoStore, PostgresCreativeDnaStore, PostgresWinnerJobStore, PostgresWinnerVideoStore, PostgresCreativeStrategyStore, PostgresDesktopRenderJobStore, PostgresDurableMediaAssetCatalog, PostgresPlanRenderJobStore, PostgresExternalMediaStagingStore, PostgresFactoryRepository, PostgresMediaAssetCatalog, PostgresRenderWorkerIdentityStore, PostgresProjectArchiveStore, PostgresVariantCreativePackageStore, PostgresVariantFactoryStore, createPostgresPool } from "@koolezt/infrastructure";
+import { DesktopCompositionProvider, PostgresAdResearchStore, PostgresBreedArtStore, PostgresBreedClipStore, PostgresBreedVideoStore, PostgresCreativeDnaStore, PostgresWinnerJobStore, PostgresWinnerVideoStore, PostgresCreativeStrategyStore, PostgresDesktopRenderJobStore, PostgresDurableMediaAssetCatalog, PostgresPlanRenderJobStore, PostgresExternalMediaStagingStore, PostgresFactoryRepository, PostgresMediaAssetCatalog, PostgresRenderWorkerIdentityStore, PostgresProjectArchiveStore, PostgresVariantCreativePackageStore, PostgresVariantFactoryStore, createPostgresPool } from "@koolezt/infrastructure";
 import { CloudflareAccessVerifier } from "./browser-auth.js";
 import { PlanVideoRenderer, DurableReadyPublisher, FakeExternalMediaDeliveryProvider, FfmpegCreativeDnaPreprocessor, FfprobeMediaInspector, HybridDurableMediaStore, InlineCompositionOutputIngestor, LocalReadyPublisher, LocalStorageProvider, S3DurableMediaStore, S3ExternalMediaDeliveryProvider, StorageBackedMediaInspector } from "@koolezt/media";
 import { ClaudeAdResearchAnalyst, ClaudeBreedResearcher, ClaudeCreativeProvider, GoogleSheetsReader, CreatomateCompositionProvider, HttpMetaAdsGateway, OpenAIAudioTranscriber, CreatomateOutputIngestor, ElevenLabsVoiceProvider, FakeCompositionProvider, OpenAISceneImageProvider, FakeCreativeProvider, FakeVideoGenerationProvider, FakeVoiceProvider, HttpCreatomateTransport, HttpKlingTransport, HttpSeedanceTransport, KlingOutputIngestor, KlingVideoGenerationProvider, OpenAICreativeProvider, OpenAIVoiceProvider, OPENAI_VOICE_DEFAULT_STYLE, RoutedVideoOutputIngestor, SeedanceOutputIngestor, SeedanceVideoGenerationProvider, UnavailableCompositionProvider, UnavailableVideoGenerationProvider } from "@koolezt/providers";
@@ -173,8 +173,9 @@ export function createRuntime(env = process.env) {
     ? new MetaWinnerService({ gateway: new HttpMetaAdsGateway({ accessToken: env.META_ADS_ACCESS_TOKEN, accountIds: env.META_AD_ACCOUNT_IDS.split(","), apiVersion: env.META_GRAPH_API_VERSION ?? "v24.0" }), dna: creativeDnaService, repository: creativeDna, storage, downloadVideo: downloadMetaVideo })
     : undefined;
   // Videos are voiced here, then rendered by the PC render worker when it is online; otherwise on this server at the lowest priority, two threads at most.
+  const winnerRenderer = new PlanVideoRenderer({ ffmpegPath: env.FFMPEG_PATH ?? "ffmpeg", ffprobePath: env.FFPROBE_PATH ?? "ffprobe", threads: Number(env.VIDEO_RENDER_THREADS ?? "2") });
   const winnerVideos = new WinnerVideoService({ repository, dna: creativeDna, videos: winnerVideoStore, jobs: winnerJobs, provider: creativeProvider, voice: voiceProvider, storage,
-    renderer: new PlanVideoRenderer({ ffmpegPath: env.FFMPEG_PATH ?? "ffmpeg", ffprobePath: env.FFPROBE_PATH ?? "ffprobe", threads: Number(env.VIDEO_RENDER_THREADS ?? "2") }),
+    renderer: winnerRenderer,
     musicRoot: resolve(env.MUSIC_ROOT ?? "var/music"), ...(dnaTranscriber ? { transcriber: dnaTranscriber } : {}),
     voiceProfileId: env.OPENAI_VOICE_NAME ?? "marin", maxLoadAverage: Number(env.VIDEO_RENDER_MAX_LOAD ?? "2.5"),
     planRenders, desktopWorkerOnline, pcWaitMs: Number(env.PC_RENDER_WAIT_MS ?? String(10 * 60_000)),
@@ -195,14 +196,27 @@ export function createRuntime(env = process.env) {
     ...(env.ANTHROPIC_API_KEY ? { analyst: new ClaudeAdResearchAnalyst({ apiKey: env.ANTHROPIC_API_KEY, model: env.CLAUDE_RESEARCH_MODEL ?? "claude-sonnet-5-5", effort: claudeEffort("CLAUDE_RESEARCH_EFFORT", "low") }) } : {})
   });
   // Breed fact videos: the Marketing Agent researches a breed with Claude and web search, one paid run per click.
+  const breedStore = new PostgresBreedVideoStore(pool);
   const breedVideos = new BreedVideoService({
-    store: new PostgresBreedVideoStore(pool), products: () => service.listProducts(),
+    store: breedStore, products: () => service.listProducts(),
     ...(env.ANTHROPIC_API_KEY ? { researcher: new ClaudeBreedResearcher({ apiKey: env.ANTHROPIC_API_KEY, model: env.CLAUDE_BREED_MODEL ?? "claude-opus-5-5", effort: claudeEffort("CLAUDE_BREED_EFFORT", "medium") }) } : {})
+  });
+  // Creator Agent for breed videos: paper art from OpenAI images (PNG, so the page can cut it out cleanly), the voice
+  // from the real voice provider, and the video recorded by a PC render worker. Every paid call starts from a click.
+  const breedClips = new PostgresBreedClipStore(pool);
+  const breedPapercut = new BreedPapercutService({
+    breeds: breedStore, art: new PostgresBreedArtStore(pool), clips: breedClips, storage,
+    ...(env.OPENAI_API_KEY ? { images: new OpenAISceneImageProvider({ apiKey: env.OPENAI_API_KEY, model: env.OPENAI_BREED_IMAGE_MODEL ?? env.OPENAI_IMAGE_MODEL ?? "gpt-image-2", quality: env.OPENAI_BREED_IMAGE_QUALITY ?? "medium", size: "1024x1536", outputFormat: "png" }) } : {}),
+    ...(env.VOICE_PROVIDER === "openai" || env.VOICE_PROVIDER === "elevenlabs" ? { voice: voiceProvider, voiceProfileId: env.BREED_VOICE_NAME ?? env.OPENAI_VOICE_NAME ?? "marin" } : {}),
+    probe: (path) => winnerRenderer.probe(path), musicRoot: resolve(env.MUSIC_ROOT ?? "var/music"),
+    propsPerScript: Math.max(0, Math.min(6, Number(env.BREED_ART_PROPS_PER_SCRIPT ?? "2")))
   });
   const publisher = env.PUBLISHER_INTAKE_KEY ? new PublisherClient({ url: env.PUBLISHER_URL ?? "http://127.0.0.1:3300", key: env.PUBLISHER_INTAKE_KEY }) : undefined;
   return {
     adResearch,
     breedVideos,
+    breedPapercut,
+    breedClips,
     publisher,
     storeImporter,
     metaWinners,

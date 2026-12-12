@@ -10,13 +10,13 @@ import type { createRuntime } from "./runtime.js";
 type Runtime = ReturnType<typeof createRuntime>;
 /** What a worker must be able to do to take plan videos: render with the shared PlanVideoRenderer, captions included. */
 export const PLAN_VIDEO_CAPABILITY = "plan-video-v1";
-const PROTOCOL_VERSION = "render-worker/v1";
-const MP4_SIGNATURE = (bytes: Buffer) => bytes.subarray(4, 8).equals(Buffer.from("ftyp"));
+export const PROTOCOL_VERSION = "render-worker/v1";
+export const MP4_SIGNATURE = (bytes: Buffer) => bytes.subarray(4, 8).equals(Buffer.from("ftyp"));
 const sha = /^[a-f0-9]{64}$/;
 const progressInput = renderWorkerLeaseInput.extend({ stage: z.enum(["Downloading", "Preparing", "Rendering", "QA", "Uploading"]), percent: z.number().int().min(0).max(100).optional(), encoder: z.string().trim().min(1).max(40).optional() });
 
 const bearer = (request: FastifyRequest) => { const value = request.headers.authorization; return typeof value === "string" && value.startsWith("Bearer ") ? value.slice(7) : ""; };
-const leaseHeaders = (request: FastifyRequest) => ({ workerId: String(request.headers["x-render-worker-id"] ?? ""), leaseToken: String(request.headers["x-render-lease-token"] ?? "") });
+export const leaseHeaders = (request: FastifyRequest) => ({ workerId: String(request.headers["x-render-worker-id"] ?? ""), leaseToken: String(request.headers["x-render-lease-token"] ?? "") });
 const jobId = (request: FastifyRequest) => z.string().uuid().parse((request.params as { jobId?: unknown }).jobId);
 
 /** The length the finished video must have: the same timeline the renderer builds from the recipe. */
@@ -26,11 +26,8 @@ export function expectedPlanVideoMs(job: PlanRenderJob): number {
   return planTimeline(recipe.scenes, recipe.targetDurationMs, Math.ceil(recipe.voice.durationMs / tempo)).totalMs;
 }
 
-/**
- * The private API a PC render worker uses for plan videos (worker host only, no browser sign-in). Each call carries the
- * worker's own token; everything about a job also needs the job's lease token, so a worker can touch only the job it holds.
- */
-export function registerPlanRenderRoutes(app: FastifyInstance, runtime: Runtime): void {
+/** Worker sign-in shared by every job kind: the token check, the heartbeat that keeps the worker listed, and the refusal. */
+export function workerAuth(runtime: Runtime) {
   /** The worker named in the request, if its token is valid (the shared RENDER_WORKER_TOKEN, or its own enrolled token). */
   const authorized = async (request: FastifyRequest, workerId: string): Promise<boolean> => {
     const supplied = bearer(request);
@@ -44,6 +41,15 @@ export function registerPlanRenderRoutes(app: FastifyInstance, runtime: Runtime)
     await runtime.renderWorkerIdentities.heartbeat(workerId, { workerVersion: input?.workerVersion ?? previous?.workerVersion ?? "unknown", protocolVersion: PROTOCOL_VERSION, encoders: input?.encoders ?? previous?.encoders ?? [], capabilities: input?.capabilities ?? previous?.capabilities ?? [], runtimeState: busy ? "BUSY" : "IDLE" });
   };
   const refuse = (reply: { code(status: number): { send(body: unknown): unknown } }) => reply.code(401).send({ error: "WORKER_AUTHENTICATION_FAILED", message: "Render worker is not authorized." });
+  return { authorized, heartbeat, refuse };
+}
+
+/**
+ * The private API a PC render worker uses for plan videos (worker host only, no browser sign-in). Each call carries the
+ * worker's own token; everything about a job also needs the job's lease token, so a worker can touch only the job it holds.
+ */
+export function registerPlanRenderRoutes(app: FastifyInstance, runtime: Runtime): void {
+  const { authorized, heartbeat, refuse } = workerAuth(runtime);
   /** Finishes a job whose output is stored: checks it with ffprobe on the server, then marks it done. The video becomes READY on the next check. */
   const complete = async (job: PlanRenderJob, workerId: string, leaseToken: string, asset: GeneratedAsset) => {
     const expected = expectedPlanVideoMs(job);

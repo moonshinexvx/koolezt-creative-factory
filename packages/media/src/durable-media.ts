@@ -75,8 +75,8 @@ function isNotFound(error: unknown): boolean {
   return status === 404 || name === "NotFound" || name === "NoSuchKey";
 }
 
-/** Media owned by a Product rather than a project; the product id is used only in the storage path. */
-export const PRODUCT_SCOPED_PURPOSES: ReadonlySet<string> = new Set(["PRODUCT_ASSET", "WINNER_SOURCE_VIDEO", "WINNER_VIDEO", "SCENE_IMAGE", "SCENE_VIDEO"]);
+/** Media owned by a Product (or a breed video) rather than a project; that id is used only in the storage path. */
+export const PRODUCT_SCOPED_PURPOSES: ReadonlySet<string> = new Set(["PRODUCT_ASSET", "WINNER_SOURCE_VIDEO", "WINNER_VIDEO", "SCENE_IMAGE", "SCENE_VIDEO", "BREED_ART", "BREED_VOICE", "BREED_VIDEO"]);
 
 export class S3DurableMediaStore implements DurableMediaStore {
   readonly providerKey = "s3";

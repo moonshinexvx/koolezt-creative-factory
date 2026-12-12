@@ -1472,6 +1472,77 @@ export interface BreedVideoRepository {
   setSchedule(schedule: BreedSchedule): Promise<BreedSchedule>;
 }
 
+/**
+ * Creator Agent for breed fact videos: the breed drawn by an image model as paper cut-outs (four poses, made once per
+ * breed) and one paper prop per fact line, then one papercut video per approved script, rendered on the PC.
+ */
+export const BREED_POSES = ["sit", "wave", "side", "happy"] as const;
+export type BreedPose = (typeof BREED_POSES)[number];
+export type BreedArtStatus = "PENDING" | "RUNNING" | "READY" | "FAILED";
+/** One image: key "pose:sit" (the breed) or "prop:<script>:<line>" (a prop for one fact line of one script). */
+export type BreedArt = Readonly<{
+  id: string; breedVideoId: string; key: string; prompt: string; status: BreedArtStatus;
+  assetId?: string; model?: string; error?: string; createdAt: string; updatedAt: string;
+}>;
+export type BreedArtRequest = Readonly<{ key: string; prompt: string }>;
+export interface BreedArtRepository {
+  /** Adds the images not made yet (PENDING); existing ones are kept as they are. */
+  ensure(breedVideoId: string, items: readonly BreedArtRequest[], timestamp: string): Promise<readonly BreedArt[]>;
+  get(id: string): Promise<BreedArt>;
+  list(breedVideoIds?: readonly string[]): Promise<readonly BreedArt[]>;
+  /** Takes the next image to make: the sitting pose first, the other poses only once it is ready (they are drawn from it). */
+  claimNext(timestamp: string): Promise<BreedArt | undefined>;
+  finish(id: string, outcome: Readonly<{ assetId: string; model: string } | { error: string }>, timestamp: string): Promise<void>;
+  /** Makes one image again (a click); refused while it is being made. */
+  redo(id: string, timestamp: string): Promise<BreedArt>;
+  /** An image cut off by a restart is failed, never made again automatically (it is a paid call). */
+  failInterrupted(timestamp: string): Promise<number>;
+}
+
+/**
+ * QUEUED: the owner asked for the video. PREPARING: the server is making the voice (paid). WAITING: ready for the PC.
+ * RENDERING: the PC holds it under a lease. READY: the server checked the uploaded video. FAILED: see error.
+ */
+export type BreedClipStatus = "QUEUED" | "PREPARING" | "WAITING" | "RENDERING" | "READY" | "FAILED";
+export type BreedClipLine = Readonly<{ text: string; startMs: number; durationMs: number; pose: BreedPose; prop?: string; voice: PlanRenderFile }>;
+/** Everything the papercut page needs, with every file named by its stored copy: the same recipe always gives the same video. */
+export type BreedClipRecipe = Readonly<{
+  version: 1; breed: string; species: BreedSpecies; title: string; seed: string; fps: number; durationMs: number;
+  lines: readonly BreedClipLine[]; images: Readonly<Record<string, PlanRenderFile>>; music?: PlanRenderFile;
+}>;
+export type BreedClip = Readonly<{
+  id: string; breedVideoId: string; scriptIndex: number; status: BreedClipStatus; recipe?: BreedClipRecipe;
+  workerId?: string; leaseExpiresAt?: string; progressStage?: string; progressPercent?: number;
+  outputUploadAssetId?: string; outputAssetId?: string; outputDurationMs?: number; error?: string;
+  requestedBy: string; createdAt: string; updatedAt: string;
+}>;
+export type BreedClipClaim = Readonly<{ clip: BreedClip; leaseToken: string }>;
+export interface BreedClipRepository {
+  /** Asks for the video of one script: a new request, or again after it finished or failed (a PC failure reuses its recipe, so no new voice); refused while one is under way. */
+  request(breedVideoId: string, scriptIndex: number, actor: string, timestamp: string): Promise<BreedClip>;
+  get(id: string): Promise<BreedClip>;
+  list(breedVideoIds?: readonly string[]): Promise<readonly BreedClip[]>;
+  /** QUEUED to PREPARING, oldest first. */
+  claimPrepare(timestamp: string): Promise<BreedClip | undefined>;
+  prepared(id: string, recipe: BreedClipRecipe, timestamp: string): Promise<void>;
+  failPrepare(id: string, error: string, timestamp: string): Promise<void>;
+  /** A WAITING video (or one whose PC lease ran out) for a PC render worker. */
+  claimRender(workerId: string, leaseMs: number): Promise<BreedClipClaim | undefined>;
+  authorize(id: string, workerId: string, leaseToken: string): Promise<BreedClip>;
+  renew(id: string, workerId: string, leaseToken: string, leaseMs: number): Promise<BreedClip>;
+  progress(id: string, workerId: string, leaseToken: string, stage: string, percent?: number): Promise<BreedClip>;
+  attachOutputUpload(id: string, workerId: string, leaseToken: string, assetId: string): Promise<BreedClip>;
+  succeed(id: string, workerId: string, leaseToken: string, output: Readonly<{ assetId: string; durationMs: number }>): Promise<BreedClip>;
+  fail(id: string, workerId: string, leaseToken: string, message: string): Promise<BreedClip>;
+  /** Voices cut off by a restart are failed, never made again automatically (paid). */
+  failInterrupted(timestamp: string): Promise<number>;
+}
+/** Every stored file a breed video needs, each once. */
+export function breedClipFiles(recipe: BreedClipRecipe): readonly PlanRenderFile[] {
+  const all = [...recipe.lines.map((line) => line.voice), ...Object.values(recipe.images), ...(recipe.music ? [recipe.music] : [])];
+  return all.filter((file, index) => all.findIndex((other) => other.sha256 === file.sha256) === index);
+}
+
 export class DomainError extends Error {
   constructor(
     public readonly code: string,

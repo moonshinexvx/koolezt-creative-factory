@@ -38,6 +38,7 @@ export { InMemoryCreativeStrategyStore } from "./creative-strategy-memory.js";
 export { calendarDay, PostgresCreativeDnaStore, InMemoryCreativeDnaStore } from "./creative-dna.js";
 export { InMemoryWinnerJobStore, InMemoryWinnerVideoStore, PostgresWinnerJobStore, PostgresWinnerVideoStore } from "./winner-videos.js";
 export { InMemoryBreedVideoStore, PostgresBreedVideoStore } from "./breed-videos.js";
+export { InMemoryBreedArtStore, InMemoryBreedClipStore, PostgresBreedArtStore, PostgresBreedClipStore } from "./breed-papercut.js";
 export { InMemoryAdResearchStore, PostgresAdResearchStore } from "./ad-research.js";
 export type { VariantBatch, VariantBatchStatus, CreativeVariant, CreativeVariantStatus } from "./variant-factory.js";
 export type { VariantCreativePackage, VariantPackageRevision, VariantPackageVoice, VariantPackageVoiceStatus, VariantPackageSource } from "./variant-creative-packages.js";

@@ -111,7 +111,7 @@ async function readWorkerToken(): Promise<string> {
 }
 
 const PRODUCTION_WORKER_URL = "https://worker.printwlove.com/";
-export const RENDER_WORKER_VERSION = "2.0.0";
+export const RENDER_WORKER_VERSION = "2.1.0";
 
 function validatedServerUrl(serverUrl: string): URL {
   const parsed = new URL(serverUrl);

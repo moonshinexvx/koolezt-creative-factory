@@ -23,4 +23,16 @@ describe("OpenAI scene images", () => {
     await expect(provider.generate({ prompt: "p", referenceImages: [{ bytes: new Uint8Array([1]), mimeType: "image/jpeg" }] })).rejects.toMatchObject({ code: "SCENE_IMAGE_FAILED", message: expect.stringContaining("(403)") });
     expect((edit.mock.calls[0] as unknown[])[0]).not.toHaveProperty("input_fidelity");
   });
+
+  it("makes an image from the prompt alone when there is no reference, as PNG when asked", async () => {
+    const edit = vi.fn();
+    const generate = vi.fn(async () => ({ data: [{ b64_json: Buffer.from("png-bytes").toString("base64") }] }));
+    const image = await new OpenAISceneImageProvider({ apiKey: "test", model: "gpt-image-2", outputFormat: "png" }, { images: { edit, generate } }).generate({ prompt: "a paper dog", referenceImages: [] });
+    expect(edit).not.toHaveBeenCalled();
+    expect(image).toMatchObject({ mimeType: "image/png", extension: "png" });
+    const sent = (generate.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
+    expect(sent).toMatchObject({ model: "gpt-image-2", prompt: "a paper dog", output_format: "png" });
+    expect(sent).not.toHaveProperty("output_compression");
+    expect(sent).not.toHaveProperty("image");
+  });
 });

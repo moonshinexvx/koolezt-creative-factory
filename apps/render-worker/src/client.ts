@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { PlanJobFile, PlanJobManifest, WorkerConfig } from "./types.js";
+import type { BreedJobManifest, JobLease, PlanJobFile, PlanJobManifest, WorkerConfig } from "./types.js";
 import { PROTOCOL_VERSION } from "./types.js";
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -26,7 +26,7 @@ export class RenderWorkerClient {
     return response;
   }
   private identity(encoders: readonly string[], capabilities: readonly string[]) { return { workerId: this.config.workerId, workerVersion: this.config.workerVersion, protocolVersion: PROTOCOL_VERSION, encoders, capabilities }; }
-  private lease(job: PlanJobManifest) { return { workerId: this.config.workerId, leaseToken: job.leaseToken }; }
+  private lease(job: JobLease) { return { workerId: this.config.workerId, leaseToken: job.leaseToken }; }
 
   async register(encoders: readonly string[], capabilities: readonly string[]): Promise<void> { await this.json("/api/render-worker/v1/register", this.identity(encoders, capabilities)); }
   async claim(encoders: readonly string[], capabilities: readonly string[]): Promise<PlanJobManifest | undefined> {
@@ -36,14 +36,23 @@ export class RenderWorkerClient {
     if (manifest.protocolVersion !== PROTOCOL_VERSION) throw new Error(`Incompatible worker protocol ${String(manifest.protocolVersion)}.`);
     return manifest;
   }
-  async renew(job: PlanJobManifest): Promise<void> { await this.json(`/api/render-worker/v1/plan-jobs/${job.jobId}/renew`, this.lease(job)); }
-  async progress(job: PlanJobManifest, stage: "Downloading" | "Preparing" | "Rendering" | "QA" | "Uploading", percent?: number, encoder?: string): Promise<void> {
-    await this.json(`/api/render-worker/v1/plan-jobs/${job.jobId}/progress`, { ...this.lease(job), stage, ...(percent !== undefined ? { percent } : {}), ...(encoder ? { encoder } : {}) });
+  /** A breed video for a worker that can record the papercut page. */
+  async claimBreed(encoders: readonly string[], capabilities: readonly string[]): Promise<BreedJobManifest | undefined> {
+    const response = await this.json("/api/render-worker/v1/breed-jobs/claim", this.identity(encoders, capabilities));
+    if (response.status === 204) return undefined;
+    const manifest = await response.json() as Omit<BreedJobManifest, "route">;
+    if (manifest.protocolVersion !== PROTOCOL_VERSION) throw new Error(`Incompatible worker protocol ${String(manifest.protocolVersion)}.`);
+    return { ...manifest, route: "breed-jobs" };
   }
-  async fail(job: PlanJobManifest, code: string, message: string): Promise<void> { await this.json(`/api/render-worker/v1/plan-jobs/${job.jobId}/fail`, { ...this.lease(job), code, message: message.slice(0, 500) }); }
+  private base(job: JobLease) { return `/api/render-worker/v1/${job.route ?? "plan-jobs"}/${job.jobId}`; }
+  async renew(job: JobLease): Promise<void> { await this.json(`${this.base(job)}/renew`, this.lease(job)); }
+  async progress(job: JobLease, stage: "Downloading" | "Preparing" | "Rendering" | "QA" | "Uploading", percent?: number, encoder?: string): Promise<void> {
+    await this.json(`${this.base(job)}/progress`, { ...this.lease(job), stage, ...(percent !== undefined ? { percent } : {}), ...(encoder ? { encoder } : {}) });
+  }
+  async fail(job: JobLease, code: string, message: string): Promise<void> { await this.json(`${this.base(job)}/fail`, { ...this.lease(job), code, message: message.slice(0, 500) }); }
 
   /** Downloads one file of the job into the cache (named by its checksum), unless a good copy is already there. */
-  async download(job: PlanJobManifest, file: PlanJobFile): Promise<string> {
+  async download(job: JobLease, file: PlanJobFile): Promise<string> {
     const destination = this.cachePath(file.sha256);
     try { const existing = await readFile(destination); if (sha256(existing) === file.sha256) return destination; } catch { /* not cached yet */ }
     const response = await this.fetchImpl(this.endpoint(file.downloadPath), { headers: this.headers({ "x-render-worker-id": this.config.workerId, "x-render-lease-token": job.leaseToken }), signal: AbortSignal.timeout(300_000), redirect: "error" });
@@ -58,10 +67,10 @@ export class RenderWorkerClient {
   }
 
   /** Uploads the finished video: straight to S3 with a signed URL, or through the API when the server has no S3. The server then checks it. */
-  async upload(job: PlanJobManifest, outputPath: string): Promise<string> {
+  async upload(job: JobLease, outputPath: string): Promise<string> {
     const bytes = await readFile(outputPath);
     const checksum = sha256(bytes);
-    const authorize = async () => this.fetchImpl(this.endpoint(`/api/render-worker/v1/plan-jobs/${job.jobId}/output/authorize`), {
+    const authorize = async () => this.fetchImpl(this.endpoint(`${this.base(job)}/output/authorize`), {
       method: "POST", headers: this.headers({ "content-type": "application/json" }), body: JSON.stringify({ ...this.lease(job), sha256: checksum, byteSize: bytes.byteLength }), signal: AbortSignal.timeout(30_000), redirect: "error"
     });
     let authorization = await authorize();
@@ -69,7 +78,7 @@ export class RenderWorkerClient {
       const form = new FormData();
       form.append("workerId", this.config.workerId); form.append("leaseToken", job.leaseToken); form.append("sha256", checksum);
       form.append("file", new Blob([bytes], { type: "video/mp4" }), "video.mp4");
-      const direct = await this.fetchImpl(this.endpoint(`/api/render-worker/v1/plan-jobs/${job.jobId}/output`), { method: "POST", headers: this.headers(), body: form, signal: AbortSignal.timeout(300_000), redirect: "error" });
+      const direct = await this.fetchImpl(this.endpoint(`${this.base(job)}/output`), { method: "POST", headers: this.headers(), body: form, signal: AbortSignal.timeout(300_000), redirect: "error" });
       if (!direct.ok) { const failure = await direct.json().catch(() => ({})) as { message?: string }; throw new Error(`Video upload failed with HTTP ${direct.status}${failure.message ? `: ${failure.message}` : "."}`); }
       return checksum;
     }
@@ -87,7 +96,7 @@ export class RenderWorkerClient {
       upload = target.uploaded ? new Response(null, { status: 200 }) : await put(target);
     }
     if (!upload.ok) throw new Error(`Direct video upload failed with HTTP ${upload.status}.`);
-    await this.json(`/api/render-worker/v1/plan-jobs/${job.jobId}/output/complete`, { ...this.lease(job), assetId: target.assetId }, 300_000);
+    await this.json(`${this.base(job)}/output/complete`, { ...this.lease(job), assetId: target.assetId }, 300_000);
     return checksum;
   }
 
