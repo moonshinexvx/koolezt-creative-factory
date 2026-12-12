@@ -5,8 +5,10 @@ import { RenderWorkerClient } from "./client.js";
 import { configureWorker, enrollWorker, loadWorkerConfig } from "./config.js";
 import { detectEncoder, detectTools } from "./renderer.js";
 import { renderJob } from "./job.js";
-import type { PlanJobManifest } from "./types.js";
-import { PROTOCOL_VERSION, WORKER_CAPABILITIES } from "./types.js";
+import { renderBreedJob } from "./breed-job.js";
+import { findBrowser } from "./papercut.js";
+import type { BreedJobManifest, PlanJobManifest } from "./types.js";
+import { PAPERCUT_CAPABILITY, PROTOCOL_VERSION, WORKER_CAPABILITIES } from "./types.js";
 
 const sleep = (ms: number) => new Promise((resolveWait) => setTimeout(resolveWait, ms));
 
@@ -32,7 +34,11 @@ async function main(): Promise<void> {
   const client = new RenderWorkerClient(config);
   const renderer = new PlanVideoRenderer({ ffmpegPath: config.ffmpegPath, ffprobePath: config.ffprobePath, fontPath, threads: config.threads, videoEncoder: encoder, lowPriority: false });
   console.log(`Koolezt Creative Factory Render Worker ${config.workerVersion}`);
+  // Breed videos are recorded from a web page, so they are taken only when Chrome or Edge is installed.
+  const browserPath = findBrowser();
+  const capabilities = browserPath ? [...WORKER_CAPABILITIES, PAPERCUT_CAPABILITY] : [...WORKER_CAPABILITIES];
   console.log(`Protocol ${PROTOCOL_VERSION} | Encoder ${encoder} | ${config.threads} threads`);
+  console.log(browserPath ? `Breed videos: recorded with ${browserPath}` : "Breed videos: off (install Chrome or Edge, or set RENDER_WORKER_BROWSER)");
   let paused = false; let stopping = false;
   process.once("SIGINT", () => { stopping = true; }); process.once("SIGTERM", () => { stopping = true; });
   if (process.stdin.isTTY) {
@@ -44,15 +50,18 @@ async function main(): Promise<void> {
   while (!stopping) {
     if (paused) { await sleep(1_000); continue; }
     let job: PlanJobManifest | undefined;
+    let breedJob: BreedJobManifest | undefined;
     try {
-      if (!registered) { await client.register([encoder], WORKER_CAPABILITIES); registered = true; console.log("Connected; waiting for videos."); }
-      job = await client.claim([encoder], WORKER_CAPABILITIES);
+      if (!registered) { await client.register([encoder], capabilities); registered = true; console.log("Connected; waiting for videos."); }
+      job = await client.claim([encoder], capabilities);
+      if (!job && browserPath) breedJob = await client.claimBreed([encoder], capabilities);
     } catch (error) {
       console.error(`Connection unavailable: ${error instanceof Error ? error.message : "request failed."} Retrying in 10 seconds.`);
       registered = false;
       await sleep(10_000);
       continue;
     }
+    if (breedJob && browserPath) { await renderBreedJob(client, breedJob, { browserPath, ffmpegPath: config.ffmpegPath, ffprobePath: config.ffprobePath, encoder }); continue; }
     if (!job) { await sleep(5_000); continue; }
     await renderJob(client, renderer, job, encoder);
   }

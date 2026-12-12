@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Breed papercut video</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #d9cba9; }
+  canvas { display: block; }
+  /* captions: a cut paper label that slides in, inside the box every vertical platform leaves clear (x 120-888, y 288-1248) */
+  #cap { position: fixed; z-index: 10; left: 0; top: 0; width: 1080px; height: 1920px; pointer-events: none; }
+  .label { position: absolute; left: 110px; top: 300px; width: 800px; box-sizing: border-box; padding: 30px 40px 34px;
+    background: #f7eedb; color: #2c1d12; border-radius: 6px; font: 700 58px/1.18 Georgia, 'Times New Roman', serif;
+    text-align: center; box-shadow: 0 2px 0 #6b4a2e, 6px 12px 0 rgba(90,52,22,.28), 0 0 0 3px #3b2616 inset; transform-origin: 50% 0; }
+  .label.long { font-size: 50px; }
+  .label b { color: #b53a26; }
+  .label::before { content: ''; position: absolute; inset: 9px; border: 2px dashed rgba(120,80,40,.35); border-radius: 4px; }
+</style>
+<!-- three.js (MIT) and the papercraft kit (MIT, LICENSE-papercraft.txt) are served next to this page by the render worker -->
+<script type="importmap">{ "imports": { "three": "./three.module.js", "papercraft/": "./" } }</script>
+</head>
+<body>
+<div id="cap"></div>
+<script>
+  // the render worker reads this to report a page that failed to load (a missing image, a script error)
+  addEventListener('error', (e) => { window.__papercutError ??= String(e.message || e.error || 'error'); });
+  addEventListener('unhandledrejection', (e) => { window.__papercutError ??= String(e.reason && e.reason.message || e.reason); });
+</script>
+<script type="module" src="./scene.js"></script>
+</body>
+</html>

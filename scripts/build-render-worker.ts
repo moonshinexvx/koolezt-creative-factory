@@ -8,7 +8,7 @@ import ffprobeStatic from "ffprobe-static";
 
 if (process.platform !== "win32") throw new Error("The standalone render worker must be built on Windows.");
 const output = resolve("dist/render-worker");
-const archive = resolve("dist/CreativeFactoryRenderWorker-2.0.0-windows-x64.zip");
+const archive = resolve("dist/CreativeFactoryRenderWorker-2.1.0-windows-x64.zip");
 await rm(output, { recursive: true, force: true });
 await rm(archive, { force: true });
 await mkdir(output, { recursive: true });
@@ -44,7 +44,7 @@ const encoders = execFileSync(ffmpegSource, ["-hide_banner", "-encoders"], { enc
 if (!/\sh264_nvenc\s/.test(encoders)) console.warn("This FFmpeg has no h264_nvenc encoder; the worker will encode on the processor.");
 await copyFile(ffmpegSource, join(output, "ffmpeg.exe"));
 await copyFile(ffprobeSource, join(output, "ffprobe.exe"));
-await writeFile(join(output, "README.txt"), ["Koolezt Creative Factory Render Worker v2.0.0", "", "Use KooleztCreativeFactoryRenderWorker-Setup.exe for normal installation.", "The installer enrolls this computer using a one-time Setup Code and stores the worker credential with Windows DPAPI CurrentUser.", "Node.js and separate FFmpeg installation are not required.", "It renders the plan videos made in Creative Factory, on the graphics card when the FFmpeg build supports h264_nvenc."].join("\r\n"));
+await writeFile(join(output, "README.txt"), ["Koolezt Creative Factory Render Worker v2.1.0", "", "Use KooleztCreativeFactoryRenderWorker-Setup.exe for normal installation.", "The installer enrolls this computer using a one-time Setup Code and stores the worker credential with Windows DPAPI CurrentUser.", "Node.js and separate FFmpeg installation are not required.", "It renders the plan videos made in Creative Factory, on the graphics card when the FFmpeg build supports h264_nvenc.", "Breed videos are recorded from a web page with Chrome or Edge, so one of them must be installed (or set RENDER_WORKER_BROWSER to its path)."].join("\r\n"));
 await writeFile(join(output, "launch-worker.vbs"), ["Set shell = CreateObject(\"WScript.Shell\")", "Set fileSystem = CreateObject(\"Scripting.FileSystemObject\")", "workerPath = fileSystem.GetParentFolderName(WScript.ScriptFullName) & \"\\\\CreativeFactoryRenderWorker.exe\"", "Do", "  exitCode = shell.Run(Chr(34) & workerPath & Chr(34), 0, True)", "  If exitCode = 0 Then WScript.Quit 0", "  WScript.Sleep 5000", "Loop"].join("\r\n"));
 await rm(bundle, { force: true });
 await rm(blob, { force: true });
@@ -56,4 +56,4 @@ const candidates = [process.env.ISCC_PATH, "C:\\Program Files (x86)\\Inno Setup 
 const iscc = candidates.find((value) => existsSync(value));
 if (!iscc) throw new Error("Inno Setup 6 compiler was not found. Install the free Inno Setup compiler or set ISCC_PATH.");
 execFileSync(iscc, [resolve("installer/render-worker.iss")], { stdio: "inherit" });
-console.log(`Packaged ${resolve("dist/KooleztCreativeFactoryRenderWorker-2.0.0-Setup.exe")}`);
+console.log(`Packaged ${resolve("dist/KooleztCreativeFactoryRenderWorker-2.1.0-Setup.exe")}`);

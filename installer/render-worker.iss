@@ -1,5 +1,5 @@
 #define MyAppName "Koolezt Creative Factory Render Worker"
-#define MyAppVersion "2.0.0"
+#define MyAppVersion "2.1.0"
 #define MyAppExeName "CreativeFactoryRenderWorker.exe"
 
 [Setup]
@@ -12,7 +12,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename=KooleztCreativeFactoryRenderWorker-2.0.0-Setup
+OutputBaseFilename=KooleztCreativeFactoryRenderWorker-2.1.0-Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

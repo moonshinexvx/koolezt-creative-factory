@@ -19,7 +19,45 @@ export function usageText(usage: any): string {
   return `${claude} · ${plural(usage.webSearches, "web search").replace("searchs", "searches")} · ${plural(usage.webFetches, "page")} read`;
 }
 
-function ScriptCard({ script, index, byId, products, working, onApprove }: Readonly<{ script: any; index: number; byId: Map<string, any>; products: readonly any[]; working: boolean; onApprove: () => void }>) {
+const POSE_LABEL: Record<string, string> = { "pose:sit": "Sitting", "pose:wave": "Waving", "pose:side": "Side view", "pose:happy": "Happy" };
+const ART_STATUS: Record<string, string> = { PENDING: "Waiting", RUNNING: "Drawing…", READY: "Ready", FAILED: "Failed" };
+const CLIP_STATUS: Record<string, string> = { QUEUED: "Waiting", PREPARING: "Making the voice…", WAITING: "Waiting for the PC", RENDERING: "The PC is making the video", READY: "Ready", FAILED: "Failed" };
+const artLabel = (key: string) => POSE_LABEL[key] ?? key.replace(/^prop:(\d+):(\d+)$/, (_, video, line) => `Video ${Number(video) + 1}, fact ${Number(line) + 1}`);
+/** Images the model makes per breed: the price is OpenAI's medium quality for a 1024x1536 picture, roughly. */
+const IMAGE_COST = "$0.04–0.06";
+
+/** The breed drawn as paper cut-outs (four poses, made once) and a paper prop per fact line; each image is one paid call. */
+function PaperArt({ art, status, working, onMake, onRedo }: Readonly<{ art: readonly any[]; status: any; working: boolean; onMake: () => void; onRedo: (item: any) => void }>) {
+  const poses = art.filter((item) => item.key.startsWith("pose:")).sort((a, b) => Object.keys(POSE_LABEL).indexOf(a.key) - Object.keys(POSE_LABEL).indexOf(b.key));
+  const props = art.filter((item) => item.key.startsWith("prop:"));
+  const tile = (item: any) => <figure key={item.id} className={`breed-art a-${item.status.toLowerCase()}`}>
+    {item.status === "READY" && item.assetId ? <a href={`/api/assets/${item.assetId}`} target="_blank" rel="noreferrer"><img src={`/api/assets/${item.assetId}`} alt={artLabel(item.key)} loading="lazy" /></a> : <div className="breed-art-empty">{ART_STATUS[item.status]}</div>}
+    <figcaption><span>{artLabel(item.key)}</span>{(item.status === "READY" || item.status === "FAILED") && <button type="button" className="breed-redo" disabled={working} onClick={() => onRedo(item)}>Redo</button>}</figcaption>
+    {item.error && <p className="error small">{item.error}</p>}
+  </figure>;
+  return <section className="card breed-paper">
+    <h3>Paper art</h3>
+    <p className="muted small">OpenAI draws the breed as paper cut-outs (sitting, waving, side view, happy) and one paper prop for the first facts of each approved video. The videos use these pictures.</p>
+    {!status.images && <p className="error small">OpenAI images are not set up (OPENAI_API_KEY).</p>}
+    {art.length > 0 && <div className="breed-art-grid">{[...poses, ...props].map(tile)}</div>}
+    <button type="button" className={art.length ? "" : "primary"} disabled={working || !status.images} onClick={onMake}>{art.length ? "Add art for newly approved videos" : "Make paper art"}</button>
+  </section>;
+}
+
+/** One video of an approved script: made from the paper art, the voice (made on the server) and recorded by the PC. */
+function ScriptVideo({ clip, artReady, working, onMake }: Readonly<{ clip: any; artReady: boolean; working: boolean; onMake: () => void }>) {
+  const active = clip && !["READY", "FAILED"].includes(clip.status);
+  return <div className="breed-video">
+    {clip && <p className={clip.status === "FAILED" ? "error small" : "muted small"}>Video: {CLIP_STATUS[clip.status]}{clip.status === "RENDERING" && clip.progressPercent !== undefined ? ` (${clip.progressPercent}%)` : ""}{clip.error ? ` · ${clip.error}` : ""}</p>}
+    {clip?.status === "READY" && clip.outputAssetId && <>
+      <video className="breed-player" controls preload="metadata" src={`/api/assets/${clip.outputAssetId}`} />
+      <p className="small"><a href={`/api/breed-clips/${clip.id}/download`}>Download MP4</a>{clip.outputDurationMs ? <span className="muted"> · {(clip.outputDurationMs / 1000).toFixed(1)} s</span> : null}</p>
+    </>}
+    {!active && <button type="button" className={clip ? "" : "primary"} disabled={working || !artReady} onClick={onMake} title={artReady ? "" : "Make the paper art first"}>{clip ? "Make video again" : "Make video"}</button>}
+  </div>;
+}
+
+function ScriptCard({ script, index, byId, products, working, onApprove, video }: Readonly<{ script: any; index: number; byId: Map<string, any>; products: readonly any[]; working: boolean; onApprove: () => void; video?: ReactNode }>) {
   const product = products.find((entry) => entry.id === script.productId);
   return <section className={`card breed-script${script.approvedAt ? " approved" : ""}`}>
     <h3>Video {index + 1}: {script.angle} <span className="muted small">about {Math.round(script.seconds)} s · {script.words} words</span></h3>
@@ -31,19 +69,23 @@ function ScriptCard({ script, index, byId, products, working, onApprove }: Reado
     {script.dropped.length > 0 && <p className="muted small">Left out (fact not confirmed by two websites, or used in another video): {script.dropped.join(" · ")}</p>}
     {script.approvedAt ? <p className="breed-approved">Approved by {script.approvedBy} on {new Date(script.approvedAt).toLocaleString()}</p>
       : <button type="button" className="primary" disabled={working} onClick={onApprove}>Approve video {index + 1}</button>}
+    {script.approvedAt && video}
   </section>;
 }
 
-function FactSheet({ item, products, working, onApprove, onAgain }: Readonly<{ item: any; products: readonly any[]; working: boolean; onApprove: (index: number) => void; onAgain: () => void }>) {
+type Papercut = Readonly<{ status: any; art: readonly any[]; clips: readonly any[]; onMakeArt: () => void; onRedoArt: (item: any) => void; onMakeVideo: (index: number) => void }>;
+function FactSheet({ item, products, working, onApprove, onAgain, papercut }: Readonly<{ item: any; products: readonly any[]; working: boolean; onApprove: (index: number) => void; onAgain: () => void; papercut: Papercut }>) {
   const sheet = item.factSheet;
   const facts: any[] = sheet.facts;
   const byId = new Map(facts.map((fact) => [fact.id, fact]));
   const anyApproved = sheet.scripts.some((script: any) => script.approvedAt);
+  const posesReady = ["pose:sit", "pose:wave", "pose:side", "pose:happy"].every((key) => papercut.art.some((art) => art.key === key && art.status === "READY"));
   const again = () => { if (window.confirm(`Research ${item.breed} again? This is a new paid Claude run and replaces these facts and scripts${anyApproved ? ", including the approvals" : ""}.`)) onAgain(); };
   return <div className="breed-sheet">
-    <div className="breed-scripts">{sheet.scripts.map((script: any, index: number) => <ScriptCard key={script.angle + index} script={script} index={index} byId={byId} products={products} working={working} onApprove={() => onApprove(index)} />)}</div>
+    <div className="breed-scripts">{sheet.scripts.map((script: any, index: number) => <ScriptCard key={script.angle + index} script={script} index={index} byId={byId} products={products} working={working} onApprove={() => onApprove(index)}
+      video={<ScriptVideo clip={papercut.clips.find((clip) => clip.scriptIndex === index)} artReady={posesReady && !papercut.art.some((art) => art.key.startsWith(`prop:${index}:`) && (art.status === "PENDING" || art.status === "RUNNING"))} working={working} onMake={() => papercut.onMakeVideo(index)} />} />)}</div>
     {sheet.skippedScripts.length > 0 && <p className="muted small">Not enough checked facts for: {sheet.skippedScripts.map((skipped: any) => `${skipped.angle} (${skipped.reason})`).join(" · ")}</p>}
-    {item.status === "APPROVED" && <p className="research-success">All scripts approved. Next: the Creator Agent makes the papercut videos (coming in the next step).</p>}
+    {anyApproved && <PaperArt art={papercut.art} status={papercut.status} working={working} onMake={papercut.onMakeArt} onRedo={papercut.onRedoArt} />}
     <div className="winner-actions"><button type="button" disabled={working} onClick={again}>Research again</button></div>
     <section className="card">
       <h3>Facts ({facts.filter((fact) => fact.status === "VERIFIED").length} checked of {facts.length}) · {sheet.sourcesSeen} pages found</h3>
@@ -86,7 +128,9 @@ export function BreedVideosPage({ sidebar, products, isOwner }: Readonly<{ sideb
   const load = useCallback(async () => setData(await api("/api/breed-videos")), []);
   useEffect(() => { void load().catch((reason) => setError(reason instanceof Error ? reason.message : "Could not load breed videos.")); }, [load]);
   const items: any[] = data?.items ?? [];
-  const busy = items.some((item) => item.status === "PENDING" || item.status === "RUNNING");
+  const art: any[] = data?.papercut?.art ?? [];
+  const clips: any[] = data?.papercut?.clips ?? [];
+  const busy = items.some((item) => item.status === "PENDING" || item.status === "RUNNING") || art.some((item) => item.status === "PENDING" || item.status === "RUNNING") || clips.some((clip) => !["READY", "FAILED"].includes(clip.status));
   useEffect(() => { if (!busy) return; const timer = window.setInterval(() => void load().catch(() => undefined), 8_000); return () => window.clearInterval(timer); }, [busy, load]);
   const run = async (work: () => Promise<any>, done?: (result: any) => string) => {
     setWorking(true); setError(""); setMessage("");
@@ -136,7 +180,18 @@ export function BreedVideosPage({ sidebar, products, isOwner }: Readonly<{ sideb
         {current.status === "FAILED" && <section className="card"><p className="error">{current.error}</p><button type="button" disabled={working} onClick={() => { if (window.confirm(`Research ${current.breed} again? This is a new paid Claude run.`)) researchAgain(current.id); }}>Research again</button></section>}
         {current.factSheet && (current.status === "READY" || current.status === "APPROVED") && <FactSheet item={current} products={products} working={working}
           onApprove={(index) => void run(() => api(`/api/breed-videos/${current.id}/scripts/${index}/approve`, "POST", {}), () => `Video ${index + 1} approved.`)}
-          onAgain={() => researchAgain(current.id)} />}
+          onAgain={() => researchAgain(current.id)}
+          papercut={{
+            status: data.papercut ?? {}, art: art.filter((entry) => entry.breedVideoId === current.id), clips: clips.filter((clip) => clip.breedVideoId === current.id),
+            onMakeArt: () => {
+              const approved = current.factSheet.scripts.filter((script: any) => script.approvedAt).length;
+              const made = art.filter((entry) => entry.breedVideoId === current.id).length;
+              const count = Math.max(0, 4 + approved * 2 - made);
+              if (window.confirm(`Make the paper art for ${current.breed}? About ${plural(count, "new image")} from OpenAI, ${IMAGE_COST} each. They are made one by one in a few minutes.`)) void run(() => api(`/api/breed-videos/${current.id}/art`, "POST", {}), () => "The paper art is being made. The page updates by itself.");
+            },
+            onRedoArt: (entry: any) => { if (window.confirm(`Draw "${artLabel(entry.key)}" again? One paid OpenAI image (${IMAGE_COST}).${entry.key === "pose:sit" ? " The other poses are drawn from this one: redo them too if they should match." : ""}`)) void run(() => api(`/api/breed-art/${entry.id}/redo`, "POST", {}), () => "Drawing it again."); },
+            onMakeVideo: (index: number) => { if (window.confirm(`Make video ${index + 1}? The server makes the voice (a few cents with OpenAI), then the render PC records the video.`)) void run(() => api(`/api/breed-videos/${current.id}/scripts/${index}/video`, "POST", {}), () => `Video ${index + 1} is being made. The page updates by itself.`); }
+          }} />}
       </>}
   </div></section></main>;
 }

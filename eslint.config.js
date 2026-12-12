@@ -3,7 +3,7 @@ import tseslint from "typescript-eslint";
 
 export default tseslint.config(
   {
-    ignores: ["dist/**", "node_modules/**", ".git.codex-backup/**", ".git.codex-edit-backup/**"]
+    ignores: ["dist/**", "node_modules/**", "papercut/**", ".git.codex-backup/**", ".git.codex-edit-backup/**"]
   },
   eslint.configs.recommended,
   ...tseslint.configs.recommended,

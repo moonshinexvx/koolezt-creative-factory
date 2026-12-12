@@ -121,6 +121,7 @@ export class BreedVideoService {
     return { claude: Boolean(this.d.researcher), ...(this.d.researcher ? { model: this.d.researcher.model } : {}), schedule: await this.d.store.schedule(), week: isoWeek(this.date()) };
   }
   list() { return this.d.store.list(); }
+  get(id: string) { return this.d.store.get(id); }
 
   /** One breed, researched now. */
   async add(species: BreedSpecies, breed: string, actor: string): Promise<BreedVideo> {
