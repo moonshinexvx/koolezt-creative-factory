@@ -102,7 +102,7 @@ type Evaluated<T> = { result: { value?: T }; exceptionDetails?: { text?: string;
  */
 export async function recordPapercut(input: Readonly<{
   browserPath: string; ffmpegPath: string; encoder: string; workspace: string; recipe: BreedClipRecipe; onProgress?: (percent: number) => void;
-}>): Promise<Readonly<{ videoPath: string; paperPath?: string }>> {
+}>): Promise<Readonly<{ videoPath: string; paperPath?: string; pageMusicPath?: string }>> {
   const { recipe, workspace } = input;
   const frames = Math.round((recipe.durationMs / 1000) * recipe.fps);
   const server = await serveFolder(join(workspace, "page"));
@@ -161,10 +161,12 @@ export async function recordPapercut(input: Readonly<{
     }
     ffmpeg.stdin.end();
     await finished;
-    const audio = await run<{ paperWavB64?: string }>(`__papercraft.renderAudio(${recipe.durationMs / 1000}).then((a) => ({ paperWavB64: a && a.paperWavB64 }))`, 180_000).catch(() => undefined);
+    const audio = await run<{ paperWavB64?: string; musicWavB64?: string }>(`__papercraft.renderAudio(${recipe.durationMs / 1000}).then((a) => ({ paperWavB64: a && a.paperWavB64, musicWavB64: a && a.musicWavB64 }))`, 180_000).catch(() => undefined);
     let paperPath: string | undefined;
+    let pageMusicPath: string | undefined;
     if (audio?.paperWavB64) { paperPath = join(workspace, "paper.wav"); await writeFile(paperPath, Buffer.from(audio.paperWavB64, "base64")); }
-    return { videoPath, ...(paperPath ? { paperPath } : {}) };
+    if (audio?.musicWavB64) { pageMusicPath = join(workspace, "page-music.wav"); await writeFile(pageMusicPath, Buffer.from(audio.musicWavB64, "base64")); }
+    return { videoPath, ...(paperPath ? { paperPath } : {}), ...(pageMusicPath ? { pageMusicPath } : {}) };
   } finally {
     await tools?.send("Browser.close", {}, undefined, 5_000).catch(() => undefined);
     tools?.close();
@@ -177,25 +179,26 @@ export async function recordPapercut(input: Readonly<{
 }
 
 /** The FFmpeg arguments that lay the voice lines on their start times over the paper sounds and soft music. */
-export function papercutMixArgs(input: Readonly<{ videoPath: string; voices: readonly Readonly<{ path: string; startMs: number }>[]; paperPath?: string; musicPath?: string; durationMs: number; outputPath: string }>): string[] {
+export function papercutMixArgs(input: Readonly<{ videoPath: string; voices: readonly Readonly<{ path: string; startMs: number }>[]; paperPath?: string; musicPath?: string; musicVolume?: number; durationMs: number; outputPath: string }>): string[] {
   const seconds = (input.durationMs / 1000).toFixed(3);
-  const args = ["-hide_banner", "-loglevel", "error", "-y", "-i", input.videoPath];
-  const filters: string[] = [];
-  const mix: string[] = [];
+  // Input 1 is silence exactly as long as the video: the mix ends with it, so a looped music track can never keep FFmpeg running.
+  const args = ["-hide_banner", "-loglevel", "error", "-y", "-i", input.videoPath, "-f", "lavfi", "-t", seconds, "-i", "anullsrc=r=48000:cl=stereo"];
+  const filters: string[] = ["[1:a]anull[bed]"];
+  const mix: string[] = ["[bed]"];
   input.voices.forEach((voice, index) => {
     args.push("-i", voice.path);
-    filters.push(`[${index + 1}:a]aformat=sample_rates=48000:channel_layouts=stereo,adelay=${Math.round(voice.startMs)}|${Math.round(voice.startMs)}[v${index}]`);
+    filters.push(`[${index + 2}:a]aformat=sample_rates=48000:channel_layouts=stereo,adelay=${Math.round(voice.startMs)}|${Math.round(voice.startMs)}[v${index}]`);
     mix.push(`[v${index}]`);
   });
-  let next = input.voices.length + 1;
+  let next = input.voices.length + 2;
   if (input.paperPath) { args.push("-i", input.paperPath); filters.push(`[${next}:a]aformat=sample_rates=48000:channel_layouts=stereo,volume=0.6[paper]`); mix.push("[paper]"); next++; }
   if (input.musicPath) {
     args.push("-stream_loop", "-1", "-i", input.musicPath);
     const fadeOut = Math.max(0, input.durationMs / 1000 - 1.2).toFixed(3);
-    filters.push(`[${next}:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=0:${seconds},volume=0.15,afade=t=in:d=0.6,afade=t=out:st=${fadeOut}:d=1.2[music]`);
+    filters.push(`[${next}:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=0:${seconds},volume=${input.musicVolume ?? 0.15},afade=t=in:d=0.6,afade=t=out:st=${fadeOut}:d=1.2[music]`);
     mix.push("[music]");
   }
-  filters.push(`${mix.join("")}amix=inputs=${mix.length}:normalize=0:duration=longest,alimiter=limit=0.9,apad,atrim=0:${seconds}[a]`);
+  filters.push(`${mix.join("")}amix=inputs=${mix.length}:normalize=0:duration=first,alimiter=limit=0.9[a]`);
   args.push("-filter_complex", filters.join(";"), "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-t", seconds, "-movflags", "+faststart", input.outputPath);
   return args;
 }

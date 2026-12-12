@@ -13,6 +13,7 @@
 import * as P2 from 'papercraft/lib/paperkit-2d.js';
 import { imageCard } from 'papercraft/lib/paperkit-3d.js';
 import { polarCameraPos } from 'papercraft/lib/paper-motion.js';
+import { renderScoreOffline } from 'papercraft/lib/paper-music.js';
 import { createHarness } from './harness.js';
 
 const recipe = await (await fetch('./recipe.json')).json();
@@ -200,5 +201,24 @@ const setCaption = (t) => {
 };
 H.onStep((t) => setCaption(t));
 H.onRestart(() => { shown = -2; setCaption(0); });
+
+// ---- music: a bright felt-piano tune composed here (no audio files), seeded per video: one of two progressions in
+// one of three keys, a harp run as each spot rises and a bell at the goodbye. Used when the recipe has no music file.
+if (recipe.pageMusic) {
+  const pick = P2.rng(seed % 7919 + 11), key = [0, 2, -3][Math.floor(pick() * 3)], up = (m) => m + key;
+  const F = { chord: [53, 57, 60, 65], bass: [[0, 41], [2, 48]], melody: [[0, 72], [1, 77], [1.5, 76], [2, 74], [3, 72]] };
+  const C = { chord: [52, 55, 60, 64], bass: [[0, 36], [2, 43]], melody: [[0, 72], [1, 76], [2, 79], [3, 76]] };
+  const Dm = { chord: [50, 57, 62, 65], bass: [[0, 38], [2, 45]], melody: [[0, 74], [1, 77], [1.5, 76], [2, 74], [3, 69]] };
+  const Bb = { chord: [50, 58, 62, 65], bass: [[0, 34], [2, 41]], melody: [[0, 74], [1, 72], [2, 70], [3, 72], [3.5, 74]] };
+  const bars = (pick() < 0.5 ? [F, C, Dm, Bb] : [F, Dm, Bb, C]).map((bar) => ({
+    beats: 4, chordVel: 0.11, chord: bar.chord.map(up), bass: bar.bass.map(([b, m]) => [b, up(m), 0.2]), melody: bar.melody.map(([b, m]) => [b, up(m), 0.19]),
+  }));
+  const score = {
+    bpm: 104, gain: 0.5, seed: seed % 997 + 3, startOffset: 0.15, fadeIn: 0.4, fadeOut: 1.4, bars,
+    flourishes: SHOTS.slice(1).map(([t]) => ({ t: Math.max(0.2, t - 0.75), notes: [65, 69, 72, 77].map(up), step: 0.07, vel: 0.12 })),
+    bells: [{ t: Math.max(0.5, END - 1.6), midi: up(77), vel: 0.1 }],
+  };
+  H.setMusicRenderer((seconds, sampleRate, from) => renderScoreOffline(score, seconds, { sampleRate, from }));
+}
 window.__film = { END, fps: recipe.fps ?? 30 };
 H.start();
