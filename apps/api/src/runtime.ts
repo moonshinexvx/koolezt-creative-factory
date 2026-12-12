@@ -1,12 +1,12 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { PublisherClient } from "./publisher.js";
-import { AdResearchService, CompositionProviderRegistry, landingImage, CreativeDnaService, CreativeFactoryService, CreativeStrategyService, isMetaVideoUrl, MetaWinnerService, StoreProductImporter, VideoProviderRegistry, WinnerJobRunner, WinnerVideoService } from "@koolezt/application";
+import { AdResearchService, BreedVideoService, CompositionProviderRegistry, landingImage, CreativeDnaService, CreativeFactoryService, CreativeStrategyService, isMetaVideoUrl, MetaWinnerService, StoreProductImporter, VideoProviderRegistry, WinnerJobRunner, WinnerVideoService } from "@koolezt/application";
 import { DomainError } from "@koolezt/domain";
-import { DesktopCompositionProvider, PostgresAdResearchStore, PostgresCreativeDnaStore, PostgresWinnerJobStore, PostgresWinnerVideoStore, PostgresCreativeStrategyStore, PostgresDesktopRenderJobStore, PostgresDurableMediaAssetCatalog, PostgresPlanRenderJobStore, PostgresExternalMediaStagingStore, PostgresFactoryRepository, PostgresMediaAssetCatalog, PostgresRenderWorkerIdentityStore, PostgresProjectArchiveStore, PostgresVariantCreativePackageStore, PostgresVariantFactoryStore, createPostgresPool } from "@koolezt/infrastructure";
+import { DesktopCompositionProvider, PostgresAdResearchStore, PostgresBreedVideoStore, PostgresCreativeDnaStore, PostgresWinnerJobStore, PostgresWinnerVideoStore, PostgresCreativeStrategyStore, PostgresDesktopRenderJobStore, PostgresDurableMediaAssetCatalog, PostgresPlanRenderJobStore, PostgresExternalMediaStagingStore, PostgresFactoryRepository, PostgresMediaAssetCatalog, PostgresRenderWorkerIdentityStore, PostgresProjectArchiveStore, PostgresVariantCreativePackageStore, PostgresVariantFactoryStore, createPostgresPool } from "@koolezt/infrastructure";
 import { CloudflareAccessVerifier } from "./browser-auth.js";
 import { PlanVideoRenderer, DurableReadyPublisher, FakeExternalMediaDeliveryProvider, FfmpegCreativeDnaPreprocessor, FfprobeMediaInspector, HybridDurableMediaStore, InlineCompositionOutputIngestor, LocalReadyPublisher, LocalStorageProvider, S3DurableMediaStore, S3ExternalMediaDeliveryProvider, StorageBackedMediaInspector } from "@koolezt/media";
-import { ClaudeAdResearchAnalyst, ClaudeCreativeProvider, GoogleSheetsReader, CreatomateCompositionProvider, HttpMetaAdsGateway, OpenAIAudioTranscriber, CreatomateOutputIngestor, ElevenLabsVoiceProvider, FakeCompositionProvider, OpenAISceneImageProvider, FakeCreativeProvider, FakeVideoGenerationProvider, FakeVoiceProvider, HttpCreatomateTransport, HttpKlingTransport, HttpSeedanceTransport, KlingOutputIngestor, KlingVideoGenerationProvider, OpenAICreativeProvider, OpenAIVoiceProvider, OPENAI_VOICE_DEFAULT_STYLE, RoutedVideoOutputIngestor, SeedanceOutputIngestor, SeedanceVideoGenerationProvider, UnavailableCompositionProvider, UnavailableVideoGenerationProvider } from "@koolezt/providers";
+import { ClaudeAdResearchAnalyst, ClaudeBreedResearcher, ClaudeCreativeProvider, GoogleSheetsReader, CreatomateCompositionProvider, HttpMetaAdsGateway, OpenAIAudioTranscriber, CreatomateOutputIngestor, ElevenLabsVoiceProvider, FakeCompositionProvider, OpenAISceneImageProvider, FakeCreativeProvider, FakeVideoGenerationProvider, FakeVoiceProvider, HttpCreatomateTransport, HttpKlingTransport, HttpSeedanceTransport, KlingOutputIngestor, KlingVideoGenerationProvider, OpenAICreativeProvider, OpenAIVoiceProvider, OPENAI_VOICE_DEFAULT_STYLE, RoutedVideoOutputIngestor, SeedanceOutputIngestor, SeedanceVideoGenerationProvider, UnavailableCompositionProvider, UnavailableVideoGenerationProvider } from "@koolezt/providers";
 import type { ClaudeEffort } from "@koolezt/providers";
 
 export function createRuntime(env = process.env) {
@@ -194,9 +194,15 @@ export function createRuntime(env = process.env) {
     ...(researchSheets ? { sheets: researchSheets } : {}),
     ...(env.ANTHROPIC_API_KEY ? { analyst: new ClaudeAdResearchAnalyst({ apiKey: env.ANTHROPIC_API_KEY, model: env.CLAUDE_RESEARCH_MODEL ?? "claude-sonnet-5-5", effort: claudeEffort("CLAUDE_RESEARCH_EFFORT", "low") }) } : {})
   });
+  // Breed fact videos: the Marketing Agent researches a breed with Claude and web search, one paid run per click.
+  const breedVideos = new BreedVideoService({
+    store: new PostgresBreedVideoStore(pool), products: () => service.listProducts(),
+    ...(env.ANTHROPIC_API_KEY ? { researcher: new ClaudeBreedResearcher({ apiKey: env.ANTHROPIC_API_KEY, model: env.CLAUDE_BREED_MODEL ?? "claude-opus-5-5", effort: claudeEffort("CLAUDE_BREED_EFFORT", "medium") }) } : {})
+  });
   const publisher = env.PUBLISHER_INTAKE_KEY ? new PublisherClient({ url: env.PUBLISHER_URL ?? "http://127.0.0.1:3300", key: env.PUBLISHER_INTAKE_KEY }) : undefined;
   return {
     adResearch,
+    breedVideos,
     publisher,
     storeImporter,
     metaWinners,
