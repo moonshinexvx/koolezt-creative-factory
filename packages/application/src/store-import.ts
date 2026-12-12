@@ -4,6 +4,7 @@ import type { Product, ProductAsset, ProductClaim, StorageProvider } from "@kool
 /** The product operations the importer needs; implemented by CreativeFactoryService. */
 export interface ProductCatalog {
   listProducts(): Promise<readonly Product[]>;
+  getProduct(productId: string): Promise<Product>;
   createProduct(input: Readonly<{ name: string; slug: string; description: string; claims: readonly ProductClaim[]; defaultCta: string; assets: readonly ProductAsset[] }>): Promise<Product>;
   updateProduct(productId: string, input: Readonly<{ name: string; slug: string; description: string; claims: readonly ProductClaim[]; defaultCta: string; creativeNotes?: string; assets: readonly ProductAsset[] }>): Promise<Product>;
 }
@@ -23,6 +24,11 @@ const decode = (value: string) => value
   .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
   .replace(/&#x([0-9a-f]+);/gi, (_, code: string) => String.fromCodePoint(parseInt(code, 16)))
   .replace(/&([a-z]+);/gi, (match, name: string) => ENTITIES[name.toLowerCase()] ?? match);
+
+/** One store photo, whatever size was asked for: Shopify keeps the file name and changes ?v= when an image is replaced. */
+export function storeImageKey(url: string): string {
+  try { const parsed = new URL(url); return `${parsed.hostname}${parsed.pathname}?v=${parsed.searchParams.get("v") ?? ""}`; } catch { return url; }
+}
 
 /** Shopify description HTML to plain text: one paragraph or list item per line. */
 export function htmlToText(html: string): string {
@@ -75,41 +81,64 @@ export class StoreProductImporter {
     return response;
   }
 
+  /** The store's public product data for a handle on an allowed host. */
+  private async source(hostname: string, handle: string): Promise<ShopifyProduct> {
+    const response = await this.get(`https://${hostname}/products/${handle}.json`, "application/json");
+    if (!this.allowed(new URL(response.url || `https://${hostname}/`).hostname)) throw new DomainError("STORE_IMPORT_URL_INVALID", "The store redirected to another site.");
+    const data = (await response.json().catch(() => ({}))) as { product?: ShopifyProduct };
+    if (!data.product?.title) throw new DomainError("STORE_IMPORT_FAILED", "The store did not return product details for this link.");
+    return data.product;
+  }
+
+  /** The store's photos (up to 10, in the store's order) that may be downloaded: Shopify's CDN or the store itself. */
+  private storePhotos(source: ShopifyProduct): URL[] {
+    const photos: URL[] = [];
+    for (const image of (source.images ?? []).slice(0, MAX_PHOTOS)) {
+      if (!image.src) continue;
+      const src = new URL(image.src.startsWith("//") ? `https:${image.src}` : image.src);
+      if (src.protocol !== "https:" || !(src.hostname === "cdn.shopify.com" || this.allowed(src.hostname))) continue;
+      photos.push(src);
+    }
+    return photos;
+  }
+
+  /** Downloads one store photo (resized to 1600px) and stores it for the product. */
+  private async download(product: Readonly<{ id: string; slug: string }>, src: URL): Promise<ProductAsset | undefined> {
+    const label = decodeURIComponent(src.pathname.split("/").pop() ?? "photo").slice(0, 160);
+    const sized = new URL(src.href);
+    sized.searchParams.set("width", "1600");
+    const download = await this.get(sized.href, "image/*");
+    const mimeType = (download.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+    const extension = IMAGE_TYPES[mimeType];
+    const bytes = new Uint8Array(await download.arrayBuffer());
+    if (!extension || !bytes.byteLength || bytes.byteLength > MAX_IMAGE_BYTES) return undefined;
+    const asset = await this.d.storage.put(`products/${product.slug}/${label}`, { bytes, mimeType, extension, metadata: { projectId: product.id, purpose: "PRODUCT_ASSET", originalFilename: label, sourceUrl: sized.href, uploadedBy: this.d.actor ?? "store-import" } });
+    return { id: asset.id, kind: "IMAGE", label, storageKey: asset.storageKey, mimeType };
+  }
+
   async import(link: string): Promise<Readonly<{ product: Product; created: boolean; photosAdded: number }>> {
     let url: URL;
     try { url = new URL(link.trim()); } catch { throw new DomainError("STORE_IMPORT_URL_INVALID", "Paste the full product link, for example https://www.koolezt.com/products/…"); }
     if (url.protocol !== "https:" || !this.allowed(url.hostname)) throw new DomainError("STORE_IMPORT_URL_INVALID", `Only product links from ${this.d.allowedHosts.join(" or ")} can be imported.`);
     const handle = /\/products\/([a-z0-9][a-z0-9-]*)/i.exec(url.pathname)?.[1]?.toLowerCase();
     if (!handle) throw new DomainError("STORE_IMPORT_URL_INVALID", "This is not a product link (it should contain /products/…).");
-    const response = await this.get(`https://${url.hostname}/products/${handle}.json`, "application/json");
-    if (!this.allowed(new URL(response.url || url.href).hostname)) throw new DomainError("STORE_IMPORT_URL_INVALID", "The store redirected to another site.");
-    const data = (await response.json().catch(() => ({}))) as { product?: ShopifyProduct };
-    const source = data.product;
-    if (!source?.title) throw new DomainError("STORE_IMPORT_FAILED", "The store did not return product details for this link.");
+    const source = await this.source(url.hostname, handle);
     const slug = (source.handle ?? handle).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 120) || handle;
-    const description = (htmlToText(source.body_html ?? "") || decode(source.title)).slice(0, 5_000);
+    const description = (htmlToText(source.body_html ?? "") || decode(source.title!)).slice(0, 5_000);
     const facts = factsFrom(source);
     const found = (await this.d.catalog.listProducts()).find((product) => product.slug === slug);
     // Media is stored under the product's id, so a new product is created first and gets its photos right after.
-    const existing = found ?? await this.d.catalog.createProduct({ name: decode(source.title).trim().slice(0, 160), slug, description, claims: facts, defaultCta: "Shop now", assets: [] });
+    const existing = found ?? await this.d.catalog.createProduct({ name: decode(source.title!).trim().slice(0, 160), slug, description, claims: facts, defaultCta: "Shop now", assets: [] });
 
-    // Photos: Shopify CDN images resized to 1600px; ones already on the product (same file name) are skipped.
+    // Photos: ones already on the product (same file name) are skipped.
     const known = new Set(existing.assets.map((asset) => asset.label));
     const photos: ProductAsset[] = [];
-    for (const image of (source.images ?? []).slice(0, MAX_PHOTOS)) {
-      if (!image.src) continue;
-      const src = new URL(image.src.startsWith("//") ? `https:${image.src}` : image.src);
-      if (src.protocol !== "https:" || !(src.hostname === "cdn.shopify.com" || this.allowed(src.hostname))) continue;
+    for (const src of this.storePhotos(source)) {
       const label = decodeURIComponent(src.pathname.split("/").pop() ?? "photo").slice(0, 160);
       if (known.has(label)) continue;
-      src.searchParams.set("width", "1600");
-      const download = await this.get(src.href, "image/*");
-      const mimeType = (download.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
-      const extension = IMAGE_TYPES[mimeType];
-      const bytes = new Uint8Array(await download.arrayBuffer());
-      if (!extension || !bytes.byteLength || bytes.byteLength > MAX_IMAGE_BYTES) continue;
-      const asset = await this.d.storage.put(`products/${slug}/${label}`, { bytes, mimeType, extension, metadata: { projectId: existing.id, purpose: "PRODUCT_ASSET", originalFilename: label, sourceUrl: src.href, uploadedBy: this.d.actor ?? "store-import" } });
-      photos.push({ id: asset.id, kind: "IMAGE", label, storageKey: asset.storageKey, mimeType });
+      const photo = await this.download(existing, src);
+      if (!photo) continue;
+      photos.push(photo);
       known.add(label);
     }
 
@@ -118,5 +147,40 @@ export class StoreProductImporter {
       defaultCta: existing.defaultCta, ...(existing.creativeNotes ? { creativeNotes: existing.creativeNotes } : {}), assets: [...existing.assets, ...photos]
     });
     return { product, created: !found, photosAdded: photos.length };
+  }
+
+  /**
+   * Makes the product's store photos match the store again (new or replaced mockups, new order, photos taken down).
+   * A store photo already on the product (same file and version) is reused, not downloaded again; photos the owner
+   * uploaded are kept, and an uploaded main photo stays first. Name, description, facts and notes are not touched.
+   */
+  async resync(productId: string): Promise<Readonly<{ product: Product; photosAdded: number; photosRemoved: number; photosKept: number }>> {
+    const existing = await this.d.catalog.getProduct(productId);
+    const host = this.d.allowedHosts[0];
+    if (!host) throw new DomainError("STORE_IMPORT_URL_INVALID", "No store is set up for imports (PRODUCT_IMPORT_HOSTS).");
+    const source = await this.source(host, existing.slug);
+    const fromStore = new Map<string, ProductAsset>();
+    const uploaded: ProductAsset[] = [];
+    for (const asset of existing.assets) {
+      const sourceUrl = await this.d.storage.getAsset(asset.id).then((stored) => stored.metadata.sourceUrl, () => undefined);
+      if (typeof sourceUrl === "string" && sourceUrl) fromStore.set(storeImageKey(sourceUrl), asset); else uploaded.push(asset);
+    }
+    const photos: ProductAsset[] = [];
+    let added = 0;
+    for (const src of this.storePhotos(source)) {
+      const same = fromStore.get(storeImageKey(src.href));
+      if (same) { if (!photos.includes(same)) photos.push(same); continue; }
+      const photo = await this.download(existing, src);
+      if (photo) { photos.push(photo); added++; }
+    }
+    if (!photos.length) throw new DomainError("STORE_IMPORT_FAILED", "The store has no photos for this product, so nothing was changed.");
+    const mainUploaded = existing.assets[0] && uploaded.includes(existing.assets[0]);
+    const assets = mainUploaded ? [existing.assets[0]!, ...photos, ...uploaded.slice(1)] : [...photos, ...uploaded];
+    const product = await this.d.catalog.updateProduct(existing.id, {
+      name: existing.name, slug: existing.slug, description: existing.description, claims: existing.claims, defaultCta: existing.defaultCta,
+      ...(existing.creativeNotes ? { creativeNotes: existing.creativeNotes } : {}), assets
+    });
+    const kept = photos.length - added;
+    return { product, photosAdded: added, photosRemoved: fromStore.size - kept, photosKept: kept };
   }
 }

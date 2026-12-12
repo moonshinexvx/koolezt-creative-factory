@@ -30,7 +30,7 @@ function productBody(draft: Draft, existing?: any, assets?: readonly any[]) {
   };
 }
 
-export function ProductsPage({ sidebar, products, onChanged }: Readonly<{ sidebar: ReactNode; products: readonly any[]; onChanged: () => Promise<void> }>) {
+export function ProductsPage({ sidebar, products, onChanged, isOwner }: Readonly<{ sidebar: ReactNode; products: readonly any[]; onChanged: () => Promise<void>; isOwner: boolean }>) {
   const [selectedId, setSelectedId] = useState<string | undefined>(products[0]?.id);
   const [creating, setCreating] = useState(products.length === 0);
   const [draft, setDraft] = useState<Draft>(() => (products[0] ? draftFrom(products[0]) : emptyDraft));
@@ -59,6 +59,23 @@ export function ProductsPage({ sidebar, products, onChanged }: Readonly<{ sideba
     setCreating(false); setSelectedId(result.product.id); setDraft(draftFrom(result.product)); setImportUrl("");
     setNotice(result.created ? `Imported "${result.product.name}" with ${result.photosAdded} photos. Check the facts below, remove any you don't want ads to say, then save.` : `Already here: added ${result.photosAdded} new photo${result.photosAdded === 1 ? "" : "s"}; your edits were kept.`);
   }, "Could not import this product.");
+  // Matches the store photos to the store again: new or replaced mockups come in, removed ones go; uploaded photos stay.
+  const resync = () => run(async () => {
+    if (!selected) return;
+    const result = await api(`/api/products/${selected.id}/resync`, "POST", {});
+    await onChanged();
+    const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+    setNotice(`Synced with the store: ${count(result.photosAdded, "new photo")}, ${count(result.photosKept, "photo")} unchanged, ${count(result.photosRemoved, "photo")} no longer on the store removed. Name, description and facts were not changed.`);
+  }, "Could not sync with the store.");
+  // Hides the product everywhere; videos already made keep working.
+  const remove = () => run(async () => {
+    if (!selected || !window.confirm(`Delete "${selected.name}"? It disappears from Products and the product lists. Videos already made are not affected, and you can import it again from the store later.`)) return;
+    await api(`/api/products/${selected.id}`, "DELETE");
+    const next = products.find((product) => product.id !== selected.id);
+    await onChanged();
+    if (next) open(next); else { setSelectedId(undefined); setCreating(true); setDraft(emptyDraft); }
+    setNotice(`Deleted "${selected.name}".`);
+  }, "Could not delete the product.");
   const uploadPhotos = (files: FileList | null) => run(async () => {
     if (!selected || !files?.length) return;
     for (const file of Array.from(files)) {
@@ -99,10 +116,12 @@ export function ProductsPage({ sidebar, products, onChanged }: Readonly<{ sideba
       {field("defaultCta", "Default call to action")}
       <h4>Product look rules (optional)</h4>
       <div className="form-grid two">{field("neverChange", "Never change (one per line)", 4, "e.g. Vertical sign shape, house number in the middle")}{field("customersCanChange", "Customers can change (one per line)", 4, "e.g. Pet design, house number, street name")}</div>
-      <div className="winner-actions"><button className="primary" disabled={working} onClick={() => void save()}>{working ? "Saving…" : selected ? "Save changes" : "Create product"}</button></div>
+      <div className="winner-actions"><button className="primary" disabled={working} onClick={() => void save()}>{working ? "Saving…" : selected ? "Save changes" : "Create product"}</button>
+        {selected && <button disabled={working} onClick={() => void resync()} title="Get the current photos from the store again">Resync from store</button>}
+        {selected && isOwner && <button className="danger" disabled={working} onClick={() => void remove()}>Delete product</button>}</div>
     </section>
     {selected && <section className="card"><h3>Product photos</h3>
-      <p className="muted">New videos are built only from these photos. The first one is the main photo. Use clear, high-resolution images of the real product.</p>
+      <p className="muted">New videos are built only from these photos. The first one is the main photo. Use clear, high-resolution images of the real product. Changed the mockups on the store? Click <b>Resync from store</b> above.</p>
       <div className="photo-grid">{photos.map((photo: any, index: number) => <figure key={photo.id} className={index === 0 ? "main-photo" : ""}>
         <img src={`/api/assets/${photo.id}`} alt={photo.label} />
         <figcaption>{index === 0 ? <b>Main photo</b> : <button disabled={working} onClick={() => void updateAssets([photo, ...selected.assets.filter((asset: any) => asset.id !== photo.id)])}>Make main</button>}

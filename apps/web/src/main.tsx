@@ -32,7 +32,7 @@ function App() {
     <nav aria-label="Main navigation">{navButton("WINNERS", "Winners")}{navButton("PRODUCTS", "Products")}{navButton("VIDEOS", "All videos")}{navButton("RESEARCH", "Ad Research")}{navButton("BREEDS", "Breed videos")}</nav>
     {error && <p className="error small">{error}</p>}</div>
     <div className="session-identity"><b>{session.email || "Private session"}</b><span>{session.role}</span><small>Sign out through Cloudflare Access.</small></div></aside>;
-  if (page === "PRODUCTS") return <ProductsPage sidebar={sidebar} products={products} onChanged={loadProducts} />;
+  if (page === "PRODUCTS") return <ProductsPage sidebar={sidebar} products={products} onChanged={loadProducts} isOwner={session.role === "OWNER" || session.role === "DEVELOPMENT"} />;
   if (page === "RESEARCH") return <AdResearchPage sidebar={sidebar} products={products} onProductsChanged={loadProducts} />;
   if (page === "BREEDS") return <BreedVideosPage sidebar={sidebar} products={products} isOwner={session.role === "OWNER" || session.role === "DEVELOPMENT"} />;
   if (page === "VIDEOS") return <VideosPage sidebar={sidebar} products={products} />;

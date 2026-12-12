@@ -1780,8 +1780,20 @@ export class CreativeFactoryService {
     return this.repository.listProjects();
   }
 
-  async listProducts(): Promise<readonly Product[]> {
-    return this.repository.listProducts();
+  /** Products in use; deleted (hidden) ones only with includeHidden, e.g. to name the product of an old winner. */
+  async listProducts(includeHidden = false): Promise<readonly Product[]> {
+    const products = await this.repository.listProducts();
+    return includeHidden ? products : products.filter((product) => product.active !== false);
+  }
+
+  /**
+   * Deletes a product from the app: it is hidden from every list and its link name is freed, so it can be imported
+   * again. The row stays, because old videos, winners and projects still point to it.
+   */
+  async hideProduct(productId: string): Promise<void> {
+    const existing = await this.repository.getProduct(productId);
+    if (existing.active === false) return;
+    await this.repository.saveProduct({ ...existing, active: false, slug: `${existing.slug.slice(0, 100)}-deleted-${existing.id.slice(0, 8)}`, updatedAt: this.now().toISOString() });
   }
 
   async getProduct(productId: string): Promise<Product> {
