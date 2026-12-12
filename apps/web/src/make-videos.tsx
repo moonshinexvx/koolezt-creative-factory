@@ -292,36 +292,42 @@ function CopyText({ text }: Readonly<{ text: string }>) {
   return <button type="button" className="copy-small" onClick={() => void navigator.clipboard.writeText(text).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500); })}>{copied ? "Copied" : "Copy"}</button>;
 }
 
-/** Meta ad copy for the plan: Claude writes it, the owner copies or edits it. It never changes the video itself. */
+/**
+ * Meta ad copy for the plan: one primary text, one headline, a description and the button, the same copy that
+ * Send to Publisher puts on the ad post (a Page post carries a single text). It never changes the video itself.
+ */
 function AdCopy({ video, working, onWrite, onSave }: Readonly<{ video: any; working: boolean; onWrite: () => void; onSave: (copy: unknown) => void }>) {
   const copy = video.plan.adCopy;
   const [draft, setDraft] = useState<any>();
   if (draft) {
     const set = (field: string, value: unknown) => setDraft((current: any) => ({ ...current, [field]: value }));
-    const setItem = (field: "primaryTexts" | "headlines", index: number, value: string) => set(field, draft[field].map((item: string, at: number) => at === index ? value : item));
     return <section className="ad-copy">
       <h4>Meta ad copy</h4>
-      {draft.primaryTexts.map((item: string, index: number) => <label key={`p${index}`}>Primary text {index + 1}<textarea rows={4} value={item} onChange={(event) => setItem("primaryTexts", index, event.target.value)} /></label>)}
-      {draft.headlines.map((item: string, index: number) => <label key={`h${index}`}>Headline {index + 1} <small className="muted">({item.length}/40)</small><input value={item} maxLength={40} onChange={(event) => setItem("headlines", index, event.target.value)} /></label>)}
+      <label>Primary text <small className="muted">(the first 125 characters show before "See more": {draft.primaryText.length})</small><textarea rows={6} value={draft.primaryText} onChange={(event) => set("primaryText", event.target.value)} /></label>
+      <label>Headline <small className="muted">({draft.headline.length}/40)</small><input value={draft.headline} maxLength={40} onChange={(event) => set("headline", event.target.value)} /></label>
       <div className="scene-row">
         <label>Description <small className="muted">({draft.description.length}/30)</small><input value={draft.description} maxLength={30} onChange={(event) => set("description", event.target.value)} /></label>
         <label>Button<select value={draft.callToAction} onChange={(event) => set("callToAction", event.target.value)}>{options(ctaLabel)}</select></label>
       </div>
-      <div className="scene-row"><button className="primary" disabled={working} onClick={() => { onSave(draft); setDraft(undefined); }}>Save copy</button><button type="button" onClick={() => setDraft(undefined)}>Cancel</button></div>
+      <div className="scene-row"><button className="primary" disabled={working || !draft.primaryText.trim() || !draft.headline.trim()} onClick={() => { onSave({ primaryTexts: [draft.primaryText], headlines: [draft.headline], description: draft.description, callToAction: draft.callToAction }); setDraft(undefined); }}>Save copy</button><button type="button" onClick={() => setDraft(undefined)}>Cancel</button></div>
     </section>;
   }
+  const primaryText: string = copy?.primaryTexts?.[0] ?? "";
+  const headline: string = copy?.headlines?.[0] ?? "";
+  const older = copy && (copy.primaryTexts.length > 1 || copy.headlines.length > 1);
   return <section className="ad-copy">
     <div className="ad-copy-header"><h4>Meta ad copy</h4><div className="scene-row">
-      {copy && <button type="button" disabled={working} onClick={() => setDraft(structuredClone(copy))}>Edit</button>}
+      {copy && <button type="button" disabled={working} onClick={() => setDraft({ primaryText, headline, description: copy.description, callToAction: copy.callToAction })}>Edit</button>}
       <button type="button" disabled={working} onClick={onWrite}>{working ? "Writing…" : copy ? "Write again" : "Write Meta ad copy"}</button>
     </div></div>
-    {!copy ? <p className="muted small">Claude writes 3 primary texts, 3 headlines, a description and the button for this video, matching its angle and hook. Takes about 20–40 seconds.</p> : <>
+    {!copy ? <p className="muted small">Claude writes one primary text, a headline, a description and the button for this video, matching its angle and hook. Send to Publisher uses exactly this copy. Takes about 20–40 seconds.</p> : <>
       <b className="small">Primary text</b>
-      {copy.primaryTexts.map((item: string, index: number) => <div key={`p${index}`} className="ad-copy-item"><p>{item}</p><CopyText text={item} /></div>)}
-      <b className="small">Headlines</b>
-      {copy.headlines.map((item: string, index: number) => <div key={`h${index}`} className="ad-copy-item"><p><b>{item}</b></p><CopyText text={item} /></div>)}
+      <div className="ad-copy-item"><p>{primaryText}</p><CopyText text={primaryText} /></div>
+      <b className="small">Headline</b>
+      <div className="ad-copy-item"><p><b>{headline}</b></p><CopyText text={headline} /></div>
       {copy.description && <><b className="small">Description</b><div className="ad-copy-item"><p>{copy.description}</p><CopyText text={copy.description} /></div></>}
       <p className="small"><b>Button:</b> {ctaLabel[copy.callToAction] ?? copy.callToAction}</p>
+      {older && <p className="muted small">This copy was written with several versions; only the first one above is used. Click Write again for a single new copy, or Edit and Save to keep this one.</p>}
     </>}
   </section>;
 }

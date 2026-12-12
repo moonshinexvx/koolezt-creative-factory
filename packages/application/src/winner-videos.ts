@@ -78,12 +78,16 @@ function sceneExtras(scene: Raw): Partial<VideoPlanScene> {
   return { ...(imagePrompt ? { imagePrompt } : {}), ...(videoPrompt ? { videoPrompt } : {}), ...(shotType ? { shotType } : {}), ...(voiceLine ? { voiceLine } : {}), ...(transition ? { transition } : {}), ...focus, ...(scene.punch === true ? { punch: true } : {}) };
 }
 
-/** Keeps Meta's length limits: primary text 600 characters here (Meta truncates after ~125 on screen), headline 40, description 30. */
+/**
+ * One ad copy per video, the one its ad post carries: a Page post has a single text and headline, and Ads Manager's
+ * "Use existing post" cannot add text options. Copy written before keeps only its first version.
+ * Keeps Meta's length limits: primary text 600 characters here (Meta truncates after ~125 on screen), headline 40, description 30.
+ */
 export function canonicalizeAdCopy(value: unknown): MetaAdCopy | undefined {
   const raw = asRaw(value);
   const lines = (item: unknown, max: number) => typeof item === "string" ? item.replace(/\r/g, "").replace(/\\n/g, "\n").split("\n").map((line) => line.replace(/[ \t]+/g, " ").trim()).join("\n").replace(/\n{3,}/g, "\n\n").trim().slice(0, max) : "";
-  const primaryTexts = (Array.isArray(raw.primaryTexts) ? raw.primaryTexts : []).map((item) => lines(item, 600)).filter(Boolean).slice(0, 5);
-  const headlines = (Array.isArray(raw.headlines) ? raw.headlines : []).map((item) => text(item, 40)).filter(Boolean).slice(0, 5);
+  const primaryTexts = (Array.isArray(raw.primaryTexts) ? raw.primaryTexts : []).map((item) => lines(item, 600)).filter(Boolean).slice(0, 1);
+  const headlines = (Array.isArray(raw.headlines) ? raw.headlines : []).map((item) => text(item, 40)).filter(Boolean).slice(0, 1);
   if (!primaryTexts.length || !headlines.length) return undefined;
   return { primaryTexts, headlines, description: text(raw.description, 30), callToAction: oneOf(META_CTA_BUTTONS, raw.callToAction) ?? "SHOP_NOW" };
 }

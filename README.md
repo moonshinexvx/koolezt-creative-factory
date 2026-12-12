@@ -19,6 +19,7 @@ This is the current state for the agent taking over. The older sections below de
 - **Make videos:** creative brief (choose angles) → 3–12 scripts → critic review → **Make selected videos**. Rendering is FFmpeg on the owner's PC when it is online, otherwise on the VPS (photo motion / stop motion), with an OpenAI voice and optional AI scene images. Each video gets a **Meta ad copy** and a **Send to Publisher** button.
 - **Products:** the **Make videos for this product** box is at the top of a product's page (moved there 2026-12-08), above the details and photos. Every scrolling column ends with extra space (`style.css`), so its last item can be scrolled above the Windows taskbar when the browser window reaches under it.
 - **All videos:** every finished video.
+- **Meta ad copy is one version (2026-12-12):** one primary text (hook line within the first 125 characters, a few feeling/benefit lines, then the call to action), one headline, a description and the button. Before, Claude wrote 3 texts and 3 headlines, but Send to Publisher could only use the first: Publisher makes a Page ad post, a post carries a single text and headline, and Ads Manager's "Use existing post" cannot add text options. Older copies with several versions show the first one and a note; **Write again** or **Edit → Save** turns them into one. Publisher still uses its own default **Shop Now** button; it does not receive the button or description from Creative Factory.
 - **Ad Research (new, `/research`):** see below.
 
 ### Ad Research (deployed 2026-12-06)
@@ -74,7 +75,7 @@ sudo systemctl restart koolezt-creative-api koolezt-creative-worker && echo DEPL
 - Health check: `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3100/health` should print `200`. Production sets `APP_PORT=3100`; port 3000 is only the local-development default.
 
 ### Tests (state on 2026-12-08)
-- `pnpm typecheck` and `pnpm test` pass (326 tests on `claude/pc-render-worker`; the 24 skipped are opt-in paid/integration tests).
+- `pnpm typecheck` and `pnpm test` pass (327 tests on `claude/single-ad-copy`; the 24 skipped are opt-in paid/integration tests).
 - The caption-render tests in `tests/winner-videos.test.ts` need an FFmpeg with the `drawtext` filter. The FFmpeg bundled in `ffmpeg-static` has none, so `tests/support/ffmpeg.ts` picks, in order: `FFMPEG_PATH`, a system FFmpeg with `drawtext` (`/usr/bin`, `/usr/local/bin`, `/opt/homebrew/bin`), then `ffmpeg-static`. The VPS finds `/usr/bin/ffmpeg` (6.1) on its own; production renders with that same FFmpeg.
 - On the owner's Mac, a full static FFmpeg 9.1 from evermeet.cx is at `~/.local/ffmpeg/ffmpeg`. Run tests there with `FFMPEG_PATH=$HOME/.local/ffmpeg/ffmpeg pnpm test`. (evermeet's `getrelease` download API was removed in 2026; use the direct `ffmpeg-<version>.zip` link from https://evermeet.cx/ffmpeg/.)
 - The caption font is chosen per platform: DejaVu Sans Bold on Linux, Arial Bold on Windows, and Arial Bold (`/System/Library/Fonts/Supplemental/Arial Bold.ttf`) on macOS, so render tests can run on a Mac.

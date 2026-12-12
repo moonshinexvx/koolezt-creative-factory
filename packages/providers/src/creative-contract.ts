@@ -140,12 +140,12 @@ ${TRUTH_RULES}
 Respond with exactly one JSON object and nothing else: {"audience": string, "buyerInsights": string[], "angles": [{"id": string, "name": string, "insight": string, "whyItCouldWork": string}], "hooks": [{"type": string, "text": string}], "directorNotes": string}`;
 
 const AD_COPY_RULES = `Meta ad copy that runs with the video and continues its angle and hook (the video carries the story; the copy makes people tap):
-  - primaryTexts: exactly 3 different versions: (1) short, at most 125 characters, a punchy hook line plus the call to action; (2) a short story of 2 to 4 brief lines that speaks to the buyer's feeling; (3) 3 or 4 short benefit lines that start with a fitting emoji, then the call to action. Write like a friendly small brand, not an advertiser; at most 2 emojis in versions 1 and 2. Line breaks are written as \\n.
-  - headlines: exactly 3, each at most 40 characters, each a different reason to tap.
+  - primaryTexts: exactly 1 text, the one the ad post carries (a Page post has a single text, so there are no versions to test): the first line is a punchy hook that works alone, within 125 characters (Meta cuts the text there behind "See more"); then 2 to 4 short lines that speak to the buyer's feeling and the product's best benefits (benefit lines may start with a fitting emoji); the last line is the call to action. At most 3 emojis in total. Write like a friendly small brand, not an advertiser. Line breaks are written as \\n.
+  - headlines: exactly 1, at most 40 characters, the strongest reason to tap.
   - description: at most 30 characters.
   - callToAction: one of SHOP_NOW, ORDER_NOW, LEARN_MORE, GET_OFFER, BUY_NOW, SEE_MORE, CUSTOMIZE (CUSTOMIZE or SHOP_NOW fit personalized products best).
   - No prices, discounts, shipping promises or urgency claims unless they are in the product facts; no "you" statements about personal attributes (Meta policy), no ALL-CAPS words.`;
-const AD_COPY_SHAPE = `{"primaryTexts": [string, string, string], "headlines": [string, string, string], "description": string, "callToAction": string}`;
+const AD_COPY_SHAPE = `{"primaryTexts": [string], "headlines": [string], "description": string, "callToAction": string}`;
 
 export const AD_COPY_INSTRUCTIONS = (source: WinnerSource = "SAME_PRODUCT") => `${DIRECTOR_ROLE}
 The input holds the product, its facts, ${source === "NONE" ? "" : source === "OTHER_PRODUCT" ? "the analysis of a winning ad for a different product (style only) " : "the winning ad's analysis "}and one finished video script (its angle, format, hook, voiceover and scenes). Write the ${"Meta"} ad copy for that video.

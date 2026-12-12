@@ -423,7 +423,7 @@ export type VideoPlan = Readonly<{
 /** Meta call-to-action buttons the ad copy may choose. */
 export const META_CTA_BUTTONS = ["SHOP_NOW", "ORDER_NOW", "LEARN_MORE", "GET_OFFER", "BUY_NOW", "SEE_MORE", "CUSTOMIZE"] as const;
 export type MetaCtaButton = (typeof META_CTA_BUTTONS)[number];
-/** Copy for the Meta ad that runs this video: up to 3 primary texts and headlines (Meta rotates them), a description and the button. */
+/** Copy for the Meta ad that runs this video: one primary text and one headline (the ad post carries a single text; copies saved before 2026-12-12 may hold more, and only the first is used), a description and the button. */
 export type MetaAdCopy = Readonly<{ primaryTexts: readonly string[]; headlines: readonly string[]; description: string; callToAction: MetaCtaButton }>;
 export const REVIEW_CHECKS = ["hook", "story", "shots", "callToAction", "claims"] as const;
 export type ReviewCheck = (typeof REVIEW_CHECKS)[number];

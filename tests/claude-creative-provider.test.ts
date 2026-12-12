@@ -153,4 +153,14 @@ describe("Meta ad rules in the creative instructions", () => {
     expect(contract.VIDEO_SCRIPT_INSTRUCTIONS(6, 15, "PHOTO_MOTION")).toContain("never as a real buyer");
     expect(contract.VIDEO_REVIEW_INSTRUCTIONS(15)).toContain("presents someone as a real customer");
   });
+
+  it("asks for one primary text and one headline, the copy the ad post carries", async () => {
+    const contract = await import("../packages/providers/src/creative-contract.js");
+    for (const text of [contract.VIDEO_SCRIPT_INSTRUCTIONS(6, 15, "PHOTO_MOTION"), contract.AD_COPY_INSTRUCTIONS()]) {
+      expect(text).toContain("primaryTexts: exactly 1 text");
+      expect(text).toContain("headlines: exactly 1,");
+      expect(text).toContain('"primaryTexts": [string], "headlines": [string]');
+      expect(text).not.toContain("exactly 3");
+    }
+  });
 });
