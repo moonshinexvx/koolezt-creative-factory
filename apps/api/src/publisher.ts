@@ -1,4 +1,5 @@
 import { DomainError } from "@koolezt/domain";
+import type { BreedReelStatus } from "@koolezt/application";
 
 export type PublisherAccount = Readonly<{ id: string; platform: "FACEBOOK_PAGE" | "INSTAGRAM"; name: string }>;
 export type PublisherSend = Readonly<{ ref: string; title: string; caption: string; headline?: string; linkUrl?: string; videoUrl: string; accountIds: readonly string[] }>;
@@ -23,6 +24,13 @@ export class PublisherClient {
   }
 
   accounts(): Promise<readonly PublisherAccount[]> { return this.call("/api/intake/accounts"); }
+
+  /** A breed Reel from the autopilot, posted at `postAt` without approval in Publisher. */
+  sendReel(input: Readonly<{ ref: string; title: string; caption: string; videoUrl: string; accountIds: readonly string[]; postAt: string }>): Promise<Readonly<{ id: string; status: string }>> {
+    return this.call("/api/intake/kcf-reel", { method: "POST", body: JSON.stringify(input) });
+  }
+
+  postStatus(id: string): Promise<BreedReelStatus> { return this.call(`/api/intake/posts/${encodeURIComponent(id)}`); }
 
   send(input: PublisherSend): Promise<Readonly<{ id: string; status: string }>> {
     return this.call("/api/intake/kcf", { method: "POST", body: JSON.stringify(input) });

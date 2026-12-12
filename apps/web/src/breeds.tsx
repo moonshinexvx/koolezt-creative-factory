@@ -115,6 +115,69 @@ function WeeklyPlan({ data, isOwner, working, onSave }: Readonly<{ data: any; is
   </div>;
 }
 
+const POST_STATUS: Record<string, string> = { SENDING: "Sending to Publisher…", SCHEDULED: "Scheduled", POSTED: "Posted", FAILED: "Failed" };
+const vnTime = (iso: string) => new Date(iso).toLocaleString("en-GB", { timeZone: "Asia/Ho_Chi_Minh", weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+/** Breed autopilot: no approvals or clicks; finished videos post Mon/Wed/Fri 19:00 (Vietnam); only failures are told (Telegram). */
+function Autopilot({ items, isOwner, onChanged }: Readonly<{ items: readonly any[]; isOwner: boolean; onChanged: () => Promise<void> }>) {
+  const [view, setView] = useState<any>();
+  const [accounts, setAccounts] = useState<any[]>();
+  const [page, setPage] = useState("");
+  const [instagram, setInstagram] = useState("");
+  const [working, setWorking] = useState(false);
+  const [note, setNote] = useState("");
+  const load = useCallback(async () => {
+    const next = await api("/api/breed-autopilot");
+    setView(next);
+    return next;
+  }, []);
+  useEffect(() => { void load().catch((reason) => setNote(reason instanceof Error ? reason.message : "Could not load the autopilot.")); }, [load]);
+  useEffect(() => {
+    if (!isOwner) return;
+    void api("/api/publisher/accounts").then((list: any[]) => setAccounts(list)).catch(() => setAccounts([]));
+  }, [isOwner]);
+  useEffect(() => {
+    if (!view || !accounts) return;
+    const chosen = accounts.filter((account) => view.settings.accountIds.includes(account.id));
+    setPage(chosen.find((account) => account.platform === "FACEBOOK_PAGE")?.id ?? "");
+    setInstagram(chosen.find((account) => account.platform === "INSTAGRAM")?.id ?? "");
+  }, [view, accounts]);
+  if (!view) return note ? <p className="error small">{note}</p> : null;
+  const on = view.settings.enabled;
+  const save = async (enabled: boolean, done: string) => {
+    setWorking(true); setNote("");
+    try { await api("/api/breed-autopilot", "PUT", { enabled, accountIds: [page, instagram].filter(Boolean) }); await load(); await onChanged(); setNote(done); }
+    catch (reason) { setNote(reason instanceof Error ? reason.message : "Could not save."); }
+    finally { setWorking(false); }
+  };
+  const test = async () => {
+    setWorking(true); setNote("");
+    try { await api("/api/breed-autopilot/test-notice", "POST", {}); setNote("Test notice sent. Check Telegram."); }
+    catch (reason) { setNote(reason instanceof Error ? reason.message : "Could not send."); }
+    finally { setWorking(false); }
+  };
+  const breedName = (id: string) => items.find((item) => item.id === id)?.breed ?? "Breed";
+  const upcoming = (view.posts as any[]).filter((post) => post.status !== "POSTED" || Date.now() - Date.parse(post.scheduledAt) < 7 * 86_400_000);
+  const name = (id: string) => accounts?.find((account) => account.id === id)?.name ?? "";
+  return <div className="breed-plan">
+    <h3>Autopilot</h3>
+    <p className="small">{on ? `On: each week's breed is researched, approved, drawn and made into 3 videos with no clicks. They post Mon, Wed and Fri at 19:00 (Vietnam)${view.settings.accountIds.length ? ` on ${view.settings.accountIds.map(name).filter(Boolean).join(" and ") || "the chosen accounts"}` : ""}, with the AI label.` : "Off: you approve the scripts and click each step."}</p>
+    <p className="muted small">{view.telegram ? "Failures are sent to Telegram." : "Telegram is not set up: failures only show here (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID)."} The PC render worker must be on to make the videos.</p>
+    {isOwner && accounts && <div className="breed-plan-controls">
+      <select value={page} disabled={working} onChange={(event) => setPage(event.target.value)} aria-label="Facebook Page"><option value="">Facebook Page…</option>{accounts.filter((account) => account.platform === "FACEBOOK_PAGE").map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select>
+      <select value={instagram} disabled={working} onChange={(event) => setInstagram(event.target.value)} aria-label="Instagram account"><option value="">No Instagram</option>{accounts.filter((account) => account.platform === "INSTAGRAM").map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select>
+      {on ? <>
+        <button type="button" disabled={working || !page} onClick={() => void save(true, "Accounts saved.")}>Save accounts</button>
+        <button type="button" disabled={working} onClick={() => void save(false, "Autopilot off. Videos already scheduled in Publisher still post; cancel them there if needed.")}>Turn off</button>
+      </> : <button type="button" className="primary" disabled={working || !page} onClick={() => { if (window.confirm("Turn on the autopilot? Each week it researches the next breed, approves its scripts as written, pays for the pictures and voices, and posts the videos on the chosen accounts without asking you.")) void save(true, "Autopilot on. The weekly plan is on too."); }}>Turn on</button>}
+      {view.telegram && <button type="button" disabled={working} onClick={() => void test()}>Send a test notice</button>}
+    </div>}
+    {note && <p className="muted small">{note}</p>}
+    {upcoming.length > 0 && <ul className="breed-list">{upcoming.map((post: any) => <li key={post.clipId}><span className="small">{vnTime(post.scheduledAt)} · {breedName(post.breedVideoId)} · {POST_STATUS[post.status]}{post.error ? ` · ${post.error}` : ""}{(post.links ?? []).map((link: string, index: number) => <a key={link} href={link} target="_blank" rel="noreferrer"> link {index + 1}</a>)}</span></li>)}</ul>}
+    {view.notices.length > 0 && <details><summary className="small">Notices ({view.notices.length})</summary><ul className="breed-list">{(view.notices as any[]).map((notice) => <li key={notice.key}><span className="small">{vnTime(notice.createdAt)}: {notice.message}</span></li>)}</ul></details>}
+  </div>;
+}
+
 /** Breed fact videos: the Marketing Agent researches breeds from the list each week and writes three scripts a breed for the owner to approve. */
 export function BreedVideosPage({ sidebar, products, isOwner }: Readonly<{ sidebar: ReactNode; products: readonly any[]; isOwner: boolean }>) {
   const [data, setData] = useState<any>();
@@ -154,6 +217,7 @@ export function BreedVideosPage({ sidebar, products, isOwner }: Readonly<{ sideb
     <div className="project-browser-header"><h2>Breed videos</h2></div>
     <p className="muted small">The Marketing Agent searches the web for a breed, keeps only facts two websites agree on, and writes 3 short videos about it for you to approve.</p>
     {data && <WeeklyPlan data={data} isOwner={isOwner} working={working} onSave={(schedule) => void run(() => api("/api/breed-videos/schedule", "PUT", schedule), (result) => (result.enabled ? `Weekly plan on: ${plural(result.perWeek, "breed")} a week.` : "Weekly plan paused."))} />}
+    {data && <Autopilot items={items} isOwner={isOwner} onChanged={load} />}
     {data && !data.claude && <p className="error small">Claude is not set up (ANTHROPIC_API_KEY).</p>}
     <label>Animal<select value={species} onChange={(event) => setSpecies(event.target.value)}><option value="DOG">Dog</option><option value="CAT">Cat</option></select></label>
     <form className="breed-form" onSubmit={(event) => { event.preventDefault(); addOne(); }}>

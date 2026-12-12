@@ -82,6 +82,34 @@ Each approved script becomes a 9:16 papercut video (1080x1920, 30 fps, usually 2
 - **The page itself:** `papercut/scene.js` (data-driven from the recipe, seeded so the same recipe always gives the same video) and `papercut/index.html`, built on the papercraft kit from `xikhar/papercraft` (MIT, `papercut/LICENSE-papercraft.txt`, copied in `papercut/lib` and `papercut/harness.js`) and three.js 0.187 (MIT). `papercut/` is left out of lint (browser code and a third-party kit).
 - Code: `packages/application/src/breed-papercut.ts`, `packages/infrastructure/src/breed-papercut.ts`, `apps/api/src/breed-render-routes.ts`, `apps/render-worker/src/{papercut,breed-job}.ts`, `apps/web/src/breeds.tsx`. `OpenAISceneImageProvider` can now make an image without a reference (generations endpoint) and return PNG. Tests: `tests/breed-papercut.test.ts` (fake OpenAI, no paid calls). The Postgres stores were also run against PGlite, and the recorder made a real 23.8 s video on the Mac with the French Bulldog art.
 
+### Breed fact videos, step 3: Autopilot (branch `claude/breed-autopilot`, 2026-12-12)
+The owner asked for the breed module to run with no approvals or manual work. It makes 3 videos a week, posts them on Facebook and Instagram, and sends a notice only when something fails.
+- **Switch:** **Autopilot** panel on the Breed videos page, owner only. Choose one Facebook Page and, optionally, one Instagram account from Publisher's accounts. The owner chose Pet Life: FB Koolezt Dog Cat Lovers + IG @koolezt_petmemorial. Then click **Turn on**. Turning it on also turns on the weekly plan (1 breed a week = 3 videos). Settings are in `breed_autopilot` (migration 0035).
+- **What it does** (`BreedAutopilotService`, a worker timer every minute, `BREED_AUTOPILOT_POLL_MS`):
+  1. The weekly plan starts the next breed on the list each ISO week (Monday 07:00 Vietnam time).
+  2. It approves each script as written (actor `Autopilot`). Only facts that two websites agree on are in the scripts, so that is the quality gate.
+  3. It clicks **Make paper art** once, then **Make video** for each script once the poses are ready.
+  4. It sends each finished video to Publisher (`POST /api/intake/kcf-reel`) for the next free **Mon / Wed / Fri 19:00 Vietnam time**, at least an hour away, in order. Videos that pile up take later times.
+  5. After the time, it reads the result from Publisher (`GET /api/intake/posts/:id`). Posts are in `breed_posts`.
+- **Posting:** Publisher makes a **Creative Factory Reels** source on the first video (AI label on, owner's choice) and posts it as a normal Reel, with no approval. Turning that source off in Publisher stops posting. The caption is the hook, each fact (🐾), the ending and hashtags (`#BreedName #dogfacts #dogsofinstagram #doglovers #petlovers`), with no paid call.
+- **Paid steps are still never repeated automatically.** A failed research, image or video gets a notice, and the owner clicks Redo or Make video again. When **this week's** breed fails its research, the autopilot starts the next breed on the list instead, once a week. Sending to Publisher is not paid, so it is tried again every minute.
+- **Notices (failures only, each once, `breed_notices`):**
+  - research failed; fewer than 3 videos for a breed;
+  - an image or a video failed;
+  - a video waiting for the PC for 6 hours ("Is the PC on?");
+  - Publisher not answering, or not set up, or no accounts chosen;
+  - a post failed, partly failed, was cancelled, or is still not up an hour after its time;
+  - the breed list is empty.
+
+  They show in the panel. They are also sent to **Telegram** when `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are set; notices older than 3 days are not sent. **Send a test notice** checks the set-up.
+- **Telegram set-up (once):**
+  1. In Telegram, message **@BotFather** → `/newbot` and copy the token.
+  2. On the VPS: `read -rs T && printf 'TELEGRAM_BOT_TOKEN=%s\n' "$T" >> .env.production; unset T`.
+  3. Send any message to the new bot. Then run `pnpm telegram:chat-id` in the app folder, which prints `TELEGRAM_CHAT_ID=…`, and add that line to `.env.production`.
+  4. Restart the API and worker.
+- **The first videos:** French Bulldog's 3 finished videos (made before the autopilot) are the first ones posted.
+- **Needs:** Publisher with migration 0006 (branch `claude/breed-reels`); the PC render worker on; S3 storage, for the video link Publisher downloads.
+
 ### Video engine: motion pack, step A (branch `claude/motion-pack`, 2026-12-08)
 Everything is in the shared renderer `packages/media/src/plan-video-renderer.ts`, so it renders the same on the VPS and on a future desktop worker. Plans keep their data shape; the new fields are optional, so older plans render as before (with easing).
 - **Easing:** every zoom and pan starts and stops smoothly (smoothstep); stop motion keeps its even steps.

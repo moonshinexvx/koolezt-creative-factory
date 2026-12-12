@@ -1537,6 +1537,32 @@ export interface BreedClipRepository {
   /** Voices cut off by a restart are failed, never made again automatically (paid). */
   failInterrupted(timestamp: string): Promise<number>;
 }
+
+/**
+ * Breed autopilot: when on, the weekly plan's breed goes from research to posted Reels with no clicks. Scripts are
+ * approved as written, the paper art and videos are asked for, and each finished video is sent to Publisher for the
+ * next free posting time. The owner hears only about failures (Telegram).
+ */
+export type BreedAutopilotSettings = Readonly<{ enabled: boolean; accountIds: readonly string[]; enabledAt?: string; updatedAt?: string }>;
+/** SENDING: not yet accepted by Publisher (sent again each round). SCHEDULED: Publisher will post it. */
+export type BreedPostStatus = "SENDING" | "SCHEDULED" | "POSTED" | "FAILED";
+export type BreedPost = Readonly<{
+  clipId: string; breedVideoId: string; scheduledAt: string; status: BreedPostStatus; publisherPostId?: string;
+  links?: readonly string[]; error?: string; createdAt: string; updatedAt: string;
+}>;
+export type BreedNotice = Readonly<{ key: string; message: string; createdAt: string; sentAt?: string }>;
+export interface BreedAutopilotRepository {
+  settings(): Promise<BreedAutopilotSettings>;
+  saveSettings(settings: BreedAutopilotSettings): Promise<BreedAutopilotSettings>;
+  posts(): Promise<readonly BreedPost[]>;
+  savePost(post: BreedPost): Promise<void>;
+  /** Records a notice once per key; false when that key was already recorded (so nothing is said twice). */
+  addNotice(key: string, message: string, timestamp: string): Promise<boolean>;
+  /** Notices not sent yet, created after `since`, oldest first. */
+  unsentNotices(since: string, limit: number): Promise<readonly BreedNotice[]>;
+  markNoticeSent(key: string, timestamp: string): Promise<void>;
+  notices(limit: number): Promise<readonly BreedNotice[]>;
+}
 /** Every stored file a breed video needs, each once. */
 export function breedClipFiles(recipe: BreedClipRecipe): readonly PlanRenderFile[] {
   const all = [...recipe.lines.map((line) => line.voice), ...Object.values(recipe.images), ...(recipe.music ? [recipe.music] : [])];

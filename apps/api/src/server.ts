@@ -231,6 +231,21 @@ export function buildServer(runtime: Runtime = createRuntime()) {
     const input = body(z.object({ enabled: z.boolean(), perWeek: z.number().int().min(1).max(7) }), request.body);
     return runtime.breedVideos.setSchedule(input);
   });
+  app.get("/api/breed-autopilot", async () => runtime.breedAutopilot.view());
+  app.put("/api/breed-autopilot", async (request) => {
+    ownerOnly(request);
+    const input = body(z.object({ enabled: z.boolean(), accountIds: z.array(z.string().uuid()).max(2) }), request.body);
+    if (input.enabled) {
+      if (!runtime.publisher) throw new DomainError("PUBLISHER_NOT_CONFIGURED", "Publisher is not connected yet: add PUBLISHER_INTAKE_KEY to the server settings.");
+      const accounts = (await runtime.publisher.accounts()).filter((account) => input.accountIds.includes(account.id));
+      if (accounts.length !== input.accountIds.length || accounts.filter((account) => account.platform === "FACEBOOK_PAGE").length !== 1 || accounts.filter((account) => account.platform === "INSTAGRAM").length > 1) throw new DomainError("AUTOPILOT_ACCOUNTS_INVALID", "Choose one Facebook Page and at most one Instagram account.");
+      // The weekly plan starts the breed each week; the autopilot does the rest.
+      const { schedule } = await runtime.breedVideos.status();
+      await runtime.breedVideos.setSchedule({ enabled: true, perWeek: schedule.perWeek });
+    }
+    return runtime.breedAutopilot.setSettings(input);
+  });
+  app.post("/api/breed-autopilot/test-notice", async (request) => { ownerOnly(request); await runtime.breedAutopilot.testNotice(); return { sent: true }; });
   app.post("/api/breed-videos/:id/start", async (request) => runtime.breedVideos.startNow(breedId(request)));
   app.post("/api/breed-videos/:id/research", async (request) => runtime.breedVideos.researchAgain(breedId(request)));
   app.post("/api/breed-videos/:id/scripts/:index/approve", async (request) => {

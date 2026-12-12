@@ -19,6 +19,7 @@
     "test:render-worker-sea": "tsx scripts/test-render-worker-sea.ts",
     "smoke:production": "tsx scripts/production-smoke.ts",
     "db:migrate": "tsx scripts/migrate.ts",
+    "telegram:chat-id": "tsx scripts/telegram-chat-id.ts",
     "db:migrate:dry-run": "tsx scripts/migration-dry-run.ts",
     "media:reset": "tsx scripts/reset-media.ts",
     "test:claude-smoke": "tsx scripts/claude-smoke.ts",

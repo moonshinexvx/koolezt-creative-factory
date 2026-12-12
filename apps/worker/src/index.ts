@@ -130,6 +130,19 @@ const papercutStart = runtime.breedPapercut.failInterrupted()
 const papercutTimer = setInterval(() => void papercutStart.then(runPapercut), Number(process.env.BREED_PAPERCUT_POLL_MS ?? "5000"));
 papercutTimer.unref();
 
+// Breed autopilot (switched on in the app): moves the weekly breed from research to posted Reels and sends failure
+// notices. It never repeats a paid step; it only does what the owner's clicks would do.
+let autopilotRunning = false;
+const runAutopilot = async () => {
+  if (autopilotRunning || stopping) return;
+  autopilotRunning = true;
+  try { await runtime.breedAutopilot.runOnce(); }
+  catch (error) { console.error("breed autopilot failed", { errorName: error instanceof Error ? error.name : "UnknownError" }); }
+  finally { autopilotRunning = false; }
+};
+const autopilotTimer = setInterval(() => void papercutStart.then(runAutopilot), Number(process.env.BREED_AUTOPILOT_POLL_MS ?? "60000"));
+autopilotTimer.unref();
+
 let stopping = false;
 const shutdown = async () => {
   if (stopping) return;
@@ -143,6 +156,7 @@ const shutdown = async () => {
   clearInterval(researchQueueTimer);
   clearInterval(breedTimer);
   clearInterval(papercutTimer);
+  clearInterval(autopilotTimer);
   // Let a running job finish its current step before closing the database pool.
   while (jobLoopRunning || researchRunning || breedRunning || papercutRunning) await new Promise((resolve) => setTimeout(resolve, 250));
   await runtime.pool.end();

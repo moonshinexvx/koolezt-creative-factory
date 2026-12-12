@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { PublisherClient } from "./publisher.js";
-import { AdResearchService, BreedPapercutService, BreedVideoService, CompositionProviderRegistry, landingImage, CreativeDnaService, CreativeFactoryService, CreativeStrategyService, isMetaVideoUrl, MetaWinnerService, StoreProductImporter, VideoProviderRegistry, WinnerJobRunner, WinnerVideoService } from "@koolezt/application";
+import { TelegramNotifier } from "./telegram.js";
+import { AdResearchService, BreedAutopilotService, BreedPapercutService, BreedVideoService, CompositionProviderRegistry, landingImage, CreativeDnaService, CreativeFactoryService, CreativeStrategyService, isMetaVideoUrl, MetaWinnerService, StoreProductImporter, VideoProviderRegistry, WinnerJobRunner, WinnerVideoService } from "@koolezt/application";
 import { DomainError } from "@koolezt/domain";
-import { DesktopCompositionProvider, PostgresAdResearchStore, PostgresBreedArtStore, PostgresBreedClipStore, PostgresBreedVideoStore, PostgresCreativeDnaStore, PostgresWinnerJobStore, PostgresWinnerVideoStore, PostgresCreativeStrategyStore, PostgresDesktopRenderJobStore, PostgresDurableMediaAssetCatalog, PostgresPlanRenderJobStore, PostgresExternalMediaStagingStore, PostgresFactoryRepository, PostgresMediaAssetCatalog, PostgresRenderWorkerIdentityStore, PostgresProjectArchiveStore, PostgresVariantCreativePackageStore, PostgresVariantFactoryStore, createPostgresPool } from "@koolezt/infrastructure";
+import { DesktopCompositionProvider, PostgresAdResearchStore, PostgresBreedArtStore, PostgresBreedAutopilotStore, PostgresBreedClipStore, PostgresBreedVideoStore, PostgresCreativeDnaStore, PostgresWinnerJobStore, PostgresWinnerVideoStore, PostgresCreativeStrategyStore, PostgresDesktopRenderJobStore, PostgresDurableMediaAssetCatalog, PostgresPlanRenderJobStore, PostgresExternalMediaStagingStore, PostgresFactoryRepository, PostgresMediaAssetCatalog, PostgresRenderWorkerIdentityStore, PostgresProjectArchiveStore, PostgresVariantCreativePackageStore, PostgresVariantFactoryStore, createPostgresPool } from "@koolezt/infrastructure";
 import { CloudflareAccessVerifier } from "./browser-auth.js";
 import { PlanVideoRenderer, DurableReadyPublisher, FakeExternalMediaDeliveryProvider, FfmpegCreativeDnaPreprocessor, FfprobeMediaInspector, HybridDurableMediaStore, InlineCompositionOutputIngestor, LocalReadyPublisher, LocalStorageProvider, S3DurableMediaStore, S3ExternalMediaDeliveryProvider, StorageBackedMediaInspector } from "@koolezt/media";
 import { ClaudeAdResearchAnalyst, ClaudeBreedResearcher, ClaudeCreativeProvider, GoogleSheetsReader, CreatomateCompositionProvider, HttpMetaAdsGateway, OpenAIAudioTranscriber, CreatomateOutputIngestor, ElevenLabsVoiceProvider, FakeCompositionProvider, OpenAISceneImageProvider, FakeCreativeProvider, FakeVideoGenerationProvider, FakeVoiceProvider, HttpCreatomateTransport, HttpKlingTransport, HttpSeedanceTransport, KlingOutputIngestor, KlingVideoGenerationProvider, OpenAICreativeProvider, OpenAIVoiceProvider, OPENAI_VOICE_DEFAULT_STYLE, RoutedVideoOutputIngestor, SeedanceOutputIngestor, SeedanceVideoGenerationProvider, UnavailableCompositionProvider, UnavailableVideoGenerationProvider } from "@koolezt/providers";
@@ -208,18 +209,34 @@ export function createRuntime(env = process.env) {
   // Creator Agent for breed videos: paper art from OpenAI images (PNG, so the page can cut it out cleanly), the voice
   // from the real voice provider, and the video recorded by a PC render worker. Every paid call starts from a click.
   const breedClips = new PostgresBreedClipStore(pool);
+  const breedArt = new PostgresBreedArtStore(pool);
   const breedPapercut = new BreedPapercutService({
-    breeds: breedStore, art: new PostgresBreedArtStore(pool), clips: breedClips, storage,
+    breeds: breedStore, art: breedArt, clips: breedClips, storage,
     ...(env.OPENAI_API_KEY ? { images: new OpenAISceneImageProvider({ apiKey: env.OPENAI_API_KEY, model: env.OPENAI_BREED_IMAGE_MODEL ?? env.OPENAI_IMAGE_MODEL ?? OPENAI_IMAGE_DEFAULT_MODEL, quality: env.OPENAI_BREED_IMAGE_QUALITY ?? "low", size: env.OPENAI_BREED_IMAGE_SIZE ?? env.OPENAI_IMAGE_SIZE ?? "720x1280", outputFormat: "png" }) } : {}),
     ...(env.VOICE_PROVIDER === "openai" || env.VOICE_PROVIDER === "elevenlabs" ? { voice: voiceProvider, voiceProfileId: env.BREED_VOICE_NAME ?? env.OPENAI_VOICE_NAME ?? "marin" } : {}),
     probe: (path) => winnerRenderer.probe(path), musicRoot: resolve(env.MUSIC_ROOT ?? "var/music"),
     propsPerScript: Math.max(0, Math.min(6, Number(env.BREED_ART_PROPS_PER_SCRIPT ?? "2")))
   });
   const publisher = env.PUBLISHER_INTAKE_KEY ? new PublisherClient({ url: env.PUBLISHER_URL ?? "http://127.0.0.1:3300", key: env.PUBLISHER_INTAKE_KEY }) : undefined;
+  // Breed autopilot (when switched on in the app): approves, asks for art and videos, and posts through Publisher with
+  // no clicks; failures go to the owner's Telegram.
+  const breedAutopilot = new BreedAutopilotService({
+    autopilot: new PostgresBreedAutopilotStore(pool), breeds: breedStore, art: breedArt, clips: breedClips,
+    actions: {
+      approveScript: (id, index, actor) => breedVideos.approveScript(id, index, actor),
+      requestArt: (id) => breedPapercut.requestArt(id),
+      requestClip: (id, index, actor) => breedPapercut.requestClip(id, index, actor)
+    },
+    ...(publisher ? { publisher: { sendReel: (input) => publisher.sendReel(input), postStatus: (id) => publisher.postStatus(id) } } : {}),
+    ...(durableMediaStore ? { videoUrl: async (assetId: string) => (await durableMediaStore.getDownloadReference(assetId, { ttlSeconds: 6 * 3600 })).url } : {}),
+    ...(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID ? { notifier: new TelegramNotifier({ token: env.TELEGRAM_BOT_TOKEN, chatId: env.TELEGRAM_CHAT_ID }) } : {}),
+    log: (message, data) => console.info(message, data)
+  });
   return {
     adResearch,
     breedVideos,
     breedPapercut,
+    breedAutopilot,
     breedClips,
     publisher,
     storeImporter,
