@@ -173,13 +173,17 @@ export function createRuntime(env = process.env) {
     ? new MetaWinnerService({ gateway: new HttpMetaAdsGateway({ accessToken: env.META_ADS_ACCESS_TOKEN, accountIds: env.META_AD_ACCOUNT_IDS.split(","), apiVersion: env.META_GRAPH_API_VERSION ?? "v24.0" }), dna: creativeDnaService, repository: creativeDna, storage, downloadVideo: downloadMetaVideo })
     : undefined;
   // Videos are voiced here, then rendered by the PC render worker when it is online; otherwise on this server at the lowest priority, two threads at most.
+  // OpenAI images: GPT-Image-2.5 Flare at low quality (the owner's choice, 2026-12-12). Ad scene images are 720x1280, the
+  // smallest 9:16 size with the 720 px width the owner set (both sides multiples of 16, as the 2.5 models require); the
+  // renderer scales them to 1080x1920. Breed cut-outs stay 1024x1536 so their edges cut out cleanly.
+  const OPENAI_IMAGE_DEFAULT_MODEL = "gpt-image-2.5-flare";
   const winnerRenderer = new PlanVideoRenderer({ ffmpegPath: env.FFMPEG_PATH ?? "ffmpeg", ffprobePath: env.FFPROBE_PATH ?? "ffprobe", threads: Number(env.VIDEO_RENDER_THREADS ?? "2") });
   const winnerVideos = new WinnerVideoService({ repository, dna: creativeDna, videos: winnerVideoStore, jobs: winnerJobs, provider: creativeProvider, voice: voiceProvider, storage,
     renderer: winnerRenderer,
     musicRoot: resolve(env.MUSIC_ROOT ?? "var/music"), ...(dnaTranscriber ? { transcriber: dnaTranscriber } : {}),
     voiceProfileId: env.OPENAI_VOICE_NAME ?? "marin", maxLoadAverage: Number(env.VIDEO_RENDER_MAX_LOAD ?? "2.5"),
     planRenders, desktopWorkerOnline, pcWaitMs: Number(env.PC_RENDER_WAIT_MS ?? String(10 * 60_000)),
-    ...(env.OPENAI_API_KEY ? { sceneImages: new OpenAISceneImageProvider({ apiKey: env.OPENAI_API_KEY, model: env.OPENAI_IMAGE_MODEL ?? "gpt-image-2", quality: env.OPENAI_IMAGE_QUALITY ?? "medium", size: env.OPENAI_IMAGE_SIZE ?? "1024x1536" }) } : {}) });
+    ...(env.OPENAI_API_KEY ? { sceneImages: new OpenAISceneImageProvider({ apiKey: env.OPENAI_API_KEY, model: env.OPENAI_IMAGE_MODEL ?? OPENAI_IMAGE_DEFAULT_MODEL, quality: env.OPENAI_IMAGE_QUALITY ?? "low", size: env.OPENAI_IMAGE_SIZE ?? "720x1280" }) } : {}) });
   const winnerJobRunner = new WinnerJobRunner({ jobs: winnerJobs, handlers: { ANALYZE_WINNER: (job) => creativeDnaService.runJob(job), WRITE_CREATIVE_BRIEF: (job) => winnerVideos.writeBrief(job), WRITE_VIDEO_PLANS: (job) => winnerVideos.writePlans(job), RENDER_VIDEO: (job) => winnerVideos.renderVideo(job), GENERATE_SCENE_IMAGES: (job) => winnerVideos.generateSceneImages(job) } });
   // Product import reads only the owner's own store (public Shopify product data); other hosts are refused.
   const storeImporter = new StoreProductImporter({ catalog: service, storage, allowedHosts: (env.PRODUCT_IMPORT_HOSTS ?? "www.koolezt.com,koolezt.com").split(",").map((host) => host.trim()).filter(Boolean) });
@@ -206,7 +210,7 @@ export function createRuntime(env = process.env) {
   const breedClips = new PostgresBreedClipStore(pool);
   const breedPapercut = new BreedPapercutService({
     breeds: breedStore, art: new PostgresBreedArtStore(pool), clips: breedClips, storage,
-    ...(env.OPENAI_API_KEY ? { images: new OpenAISceneImageProvider({ apiKey: env.OPENAI_API_KEY, model: env.OPENAI_BREED_IMAGE_MODEL ?? env.OPENAI_IMAGE_MODEL ?? "gpt-image-2", quality: env.OPENAI_BREED_IMAGE_QUALITY ?? "medium", size: "1024x1536", outputFormat: "png" }) } : {}),
+    ...(env.OPENAI_API_KEY ? { images: new OpenAISceneImageProvider({ apiKey: env.OPENAI_API_KEY, model: env.OPENAI_BREED_IMAGE_MODEL ?? env.OPENAI_IMAGE_MODEL ?? OPENAI_IMAGE_DEFAULT_MODEL, quality: env.OPENAI_BREED_IMAGE_QUALITY ?? "low", size: "1024x1536", outputFormat: "png" }) } : {}),
     ...(env.VOICE_PROVIDER === "openai" || env.VOICE_PROVIDER === "elevenlabs" ? { voice: voiceProvider, voiceProfileId: env.BREED_VOICE_NAME ?? env.OPENAI_VOICE_NAME ?? "marin" } : {}),
     probe: (path) => winnerRenderer.probe(path), musicRoot: resolve(env.MUSIC_ROOT ?? "var/music"),
     propsPerScript: Math.max(0, Math.min(6, Number(env.BREED_ART_PROPS_PER_SCRIPT ?? "2")))

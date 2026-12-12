@@ -35,4 +35,13 @@ describe("OpenAI scene images", () => {
     expect(sent).not.toHaveProperty("output_compression");
     expect(sent).not.toHaveProperty("image");
   });
+
+  it("uses GPT-Image-2.5 Flare at low quality unless told otherwise, with a custom 9:16 size", async () => {
+    const edit = vi.fn(async () => ({ data: [{ b64_json: Buffer.from("x").toString("base64") }] }));
+    const provider = new OpenAISceneImageProvider({ apiKey: "test", size: "720x1280" }, { images: { edit } });
+    await provider.generate({ prompt: "p", referenceImages: [{ bytes: new Uint8Array([1]), mimeType: "image/jpeg" }] });
+    const sent = (edit.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
+    expect(sent).toMatchObject({ model: "gpt-image-2.5-flare", quality: "low", size: "720x1280" });
+    expect(sent).not.toHaveProperty("input_fidelity");
+  });
 });

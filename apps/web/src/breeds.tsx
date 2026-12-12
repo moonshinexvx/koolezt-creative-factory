@@ -23,8 +23,8 @@ const POSE_LABEL: Record<string, string> = { "pose:sit": "Sitting", "pose:wave":
 const ART_STATUS: Record<string, string> = { PENDING: "Waiting", RUNNING: "Drawing…", READY: "Ready", FAILED: "Failed" };
 const CLIP_STATUS: Record<string, string> = { QUEUED: "Waiting", PREPARING: "Making the voice…", WAITING: "Waiting for the PC", RENDERING: "The PC is making the video", READY: "Ready", FAILED: "Failed" };
 const artLabel = (key: string) => POSE_LABEL[key] ?? key.replace(/^prop:(\d+):(\d+)$/, (_, video, line) => `Video ${Number(video) + 1}, fact ${Number(line) + 1}`);
-/** Images the model makes per breed: the price is OpenAI's medium quality for a 1024x1536 picture, roughly. */
-const IMAGE_COST = "$0.04–0.06";
+/** Images the model makes per breed: GPT-Image-2.5 Flare at low quality for a 1024x1536 picture, roughly (plus the reference picture sent with each pose). */
+const IMAGE_COST = "about $0.01";
 
 /** The breed drawn as paper cut-outs (four poses, made once) and a paper prop per fact line; each image is one paid call. */
 function PaperArt({ art, status, working, onMake, onRedo }: Readonly<{ art: readonly any[]; status: any; working: boolean; onMake: () => void; onRedo: (item: any) => void }>) {

@@ -22,14 +22,14 @@ export class OpenAISceneImageProvider implements SceneImageProvider {
 
   constructor(private readonly config: OpenAISceneImageConfig, client?: OpenAIImageClient) {
     if (!config.apiKey) throw new DomainError("OPENAI_CONFIGURATION_MISSING", "OPENAI_API_KEY is required for AI scene images.");
-    this.model = config.model || "gpt-image-2";
+    this.model = config.model || "gpt-image-2.5-flare";
     this.client = client ?? (new OpenAI({ apiKey: config.apiKey, maxRetries: 0, timeout: config.timeoutMs ?? 240_000 }) as unknown as OpenAIImageClient);
   }
 
   async generate(input: Parameters<SceneImageProvider["generate"]>[0]): Promise<Awaited<ReturnType<SceneImageProvider["generate"]>>> {
     const references = await Promise.all(input.referenceImages.map((image, index) => toFile(image.bytes, `product-${index + 1}.${image.mimeType.split("/")[1] ?? "png"}`, { type: image.mimeType })));
     const format = this.config.outputFormat ?? "jpeg";
-    const common = { model: this.model, prompt: input.prompt, size: (this.config.size || "1024x1536") as "1024x1536", quality: (this.config.quality || "medium") as "medium", output_format: format, ...(format === "jpeg" ? { output_compression: 92 } : {}), n: 1 };
+    const common = { model: this.model, prompt: input.prompt, size: (this.config.size || "1024x1536") as "1024x1536", quality: (this.config.quality || "low") as "low", output_format: format, ...(format === "jpeg" ? { output_compression: 92 } : {}), n: 1 };
     let response: Awaited<ReturnType<OpenAIImageClient["images"]["edit"]>>;
     try {
       if (!references.length) {
