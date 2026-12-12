@@ -9,6 +9,8 @@ import type { BreedJobManifest } from "./types.js";
 const run = promisify(execFile);
 /** Failure messages worth showing the owner as they are; anything else is reported generically. */
 const MESSAGE_PATTERN = /checksum|HTTP \d{3}|protocol|encoder|browser|papercut page|Video rendering failed/i;
+/** The page's composed music under the voice (it averages about -23 dB, the voice about -15 dB). */
+export const PAGE_MUSIC_VOLUME = 0.35;
 const safeName = (key: string) => key.replace(/[^a-z0-9-]/gi, "-");
 
 /** The page's own recipe: the lines, and each image by its file name in the page folder. */
@@ -16,6 +18,8 @@ export function pageRecipe(job: BreedJobManifest) {
   const { recipe } = job;
   return {
     breed: recipe.breed, species: recipe.species, seed: recipe.seed, fps: recipe.fps, durationMs: recipe.durationMs,
+    // no music file on the server: the page composes its own music
+    pageMusic: !recipe.music,
     lines: recipe.lines.map(({ text, startMs, durationMs, pose, prop }) => ({ text, startMs, durationMs, pose, ...(prop ? { prop } : {}) })),
     images: Object.fromEntries(Object.entries(recipe.images).map(([key, file]) => [key, `art-${safeName(key)}.${file.extension}`]))
   };
@@ -63,7 +67,8 @@ export async function renderBreedJob(client: RenderWorkerClient, job: BreedJobMa
     const recorded = await recordPapercut({ browserPath: config.browserPath, ffmpegPath: config.ffmpegPath, encoder: config.encoder, workspace, recipe: job.recipe,
       onProgress: (percent) => { if (Date.now() - lastReport > 10_000) { lastReport = Date.now(); void client.progress(job, "Rendering", 5 + Math.round(percent * 0.8), config.encoder).catch(() => undefined); } } });
     const outputPath = join(workspace, "video.mp4");
-    await runFfmpeg(config.ffmpegPath, papercutMixArgs({ videoPath: recorded.videoPath, voices, ...(recorded.paperPath ? { paperPath: recorded.paperPath } : {}), ...(musicPath ? { musicPath } : {}), durationMs: job.recipe.durationMs, outputPath }));
+    await runFfmpeg(config.ffmpegPath, papercutMixArgs({ videoPath: recorded.videoPath, voices, ...(recorded.paperPath ? { paperPath: recorded.paperPath } : {}), // a music file from the server plays at 0.15; the page's own felt-piano score is quieter in itself, so 0.35 puts it the same ~16 dB under the voice
+      ...(musicPath ? { musicPath } : recorded.pageMusicPath ? { musicPath: recorded.pageMusicPath, musicVolume: PAGE_MUSIC_VOLUME } : {}), durationMs: job.recipe.durationMs, outputPath }));
 
     await client.progress(job, "QA", 90, config.encoder);
     const probed = await run(config.ffprobePath, ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", outputPath], { timeout: 30_000 });

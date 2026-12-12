@@ -203,11 +203,12 @@ describe("papercut sound mix", () => {
   it("lays each voice on its start time over the paper sounds and soft music, cut to the video's length", () => {
     const args = papercutMixArgs({ videoPath: "v.mp4", voices: [{ path: "a.mp3", startMs: 400 }, { path: "b.mp3", startMs: 2700 }], paperPath: "p.wav", musicPath: "m.mp3", durationMs: 12_500, outputPath: "out.mp4" });
     const filter = args[args.indexOf("-filter_complex") + 1]!;
-    expect(filter).toContain("[1:a]aformat=sample_rates=48000:channel_layouts=stereo,adelay=400|400[v0]");
+    expect(filter).toContain("[2:a]aformat=sample_rates=48000:channel_layouts=stereo,adelay=400|400[v0]");
     expect(filter).toContain("adelay=2700|2700[v1]");
-    expect(filter).toContain("[3:a]aformat=sample_rates=48000:channel_layouts=stereo,volume=0.6[paper]");
-    expect(filter).toMatch(/\[4:a\].*volume=0\.15.*afade=t=out:st=11\.300/);
-    expect(filter).toContain("amix=inputs=4:normalize=0");
+    expect(filter).toContain("[4:a]aformat=sample_rates=48000:channel_layouts=stereo,volume=0.6[paper]");
+    expect(filter).toMatch(/\[5:a\].*volume=0\.15.*afade=t=out:st=11\.300/);
+    expect(filter).toContain("[bed][v0][v1][paper][music]amix=inputs=5:normalize=0:duration=first");
+    expect(args.slice(6, 12)).toEqual(["-f", "lavfi", "-t", "12.500", "-i", "anullsrc=r=48000:cl=stereo"]);
     expect(args).toEqual(expect.arrayContaining(["-c:v", "copy", "-t", "12.500", "out.mp4"]));
     expect(args.slice(args.indexOf("m.mp3") - 3, args.indexOf("m.mp3"))).toEqual(["-stream_loop", "-1", "-i"]);
   });
