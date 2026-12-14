@@ -8,12 +8,15 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && vite build --config apps/web/vite.config.ts",
+    "build": "tsc -p tsconfig.build.json && vite build --config apps/web/vite.config.ts && tsx scripts/build-server.ts",
     "dev:api": "tsx apps/api/src/server.ts",
     "dev:worker": "tsx apps/worker/src/index.ts",
     "dev:web": "vite --config apps/web/vite.config.ts",
     "start:api": "tsx apps/api/src/server.ts",
     "start:worker": "tsx apps/worker/src/index.ts",
+    "build:server": "tsx scripts/build-server.ts",
+    "start:api:node": "node --enable-source-maps dist/server/api.mjs",
+    "start:worker:node": "node --enable-source-maps dist/server/worker.mjs",
     "start:render-worker": "tsx apps/render-worker/src/index.ts",
     "build:render-worker": "tsx scripts/build-render-worker.ts",
     "test:render-worker-sea": "tsx scripts/test-render-worker-sea.ts",
