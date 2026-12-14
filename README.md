@@ -147,6 +147,25 @@ sudo systemctl restart koolezt-creative-api koolezt-creative-worker && echo DEPL
 - Before a migration that removes data, run `pnpm db:migrate:dry-run` and take a `pg_dump` backup.
 - Health check: `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3100/health` should print `200`. Production sets `APP_PORT=3100`; port 3000 is only the local-development default.
 
+### Run with node instead of pnpm + tsx (branch `claude/node-dist`, 2026-12-14)
+- **What changed:** `pnpm build` also runs `scripts/build-server.ts`, which bundles `apps/api` and `apps/worker` with esbuild into `dist/server/api.mjs` and `dist/server/worker.mjs`. The packages the root `package.json` lists stay imports; `@koolezt/*` and the libraries only they list (Claude, OpenAI, S3) are bundled in. `pnpm start:api:node` and `start:worker:node` run them. The old `start:api` and `start:worker` (tsx) are unchanged.
+- **Why:** `pnpm start:*` keeps a pnpm process, the tsx launcher and esbuild alive next to the app, and compiles TypeScript at every start.
+- **Measured on a test VPS** (same shape as production: Oracle ARM, 2 CPUs, 12 GB, Ubuntu 24.04, Node 22.23.5; empty database, fake providers; 3 runs):
+
+  | Service | Old: memory, ready | New: memory, ready |
+  |---|---|---|
+  | API | about 500 MB, 3.7–4.1 s | about 137 MB, 1.3 s |
+  | Worker | about 500 MB | about 160 MB |
+- **Switch production** (the user runs it; sudo). The override only replaces `ExecStart`, so the rest of each live unit (limits, paths) stays as it is:
+  ```bash
+  cd ~/apps/koolezt-creative-factory && git pull && pnpm install && pnpm build && ls dist/server/api.mjs dist/server/worker.mjs && echo BUILD-OK
+  for s in koolezt-creative-api koolezt-creative-worker; do sudo install -D -m 644 deploy/systemd/node-dist/$s.conf /etc/systemd/system/$s.service.d/node-dist.conf; done && sudo systemctl daemon-reload && echo OVERRIDE-OK
+  sudo systemctl restart koolezt-creative-api koolezt-creative-worker && sleep 5 && curl -fsS http://127.0.0.1:3100/health && echo && systemctl show -p ExecStart --value koolezt-creative-api | grep -o 'dist/server/api.mjs' && echo DEPLOYED
+  ```
+- **Undo:** `sudo rm /etc/systemd/system/koolezt-creative-{api,worker}.service.d/node-dist.conf && sudo systemctl daemon-reload && sudo systemctl restart koolezt-creative-api koolezt-creative-worker`.
+- **After the switch, every deploy must run `pnpm build`** before the restart (the deploy block above already does), or the services keep running the old build.
+- The unit files in `deploy/systemd/` now start node directly, for a new server.
+
 ### Tests (state on 2026-12-12)
 - `pnpm typecheck` and `pnpm test` pass (353 tests on `claude/product-resync`; the 24 skipped are opt-in paid/integration tests).
 - The caption-render tests in `tests/winner-videos.test.ts` need an FFmpeg with the `drawtext` filter. The FFmpeg bundled in `ffmpeg-static` has none, so `tests/support/ffmpeg.ts` picks, in order: `FFMPEG_PATH`, a system FFmpeg with `drawtext` (`/usr/bin`, `/usr/local/bin`, `/opt/homebrew/bin`), then `ffmpeg-static`. The VPS finds `/usr/bin/ffmpeg` (6.1) on its own; production renders with that same FFmpeg.

@@ -10,7 +10,7 @@ Group=koolezt
 WorkingDirectory=/home/koolezt/apps/koolezt-creative-factory
 Environment=HOME=/home/koolezt
 EnvironmentFile=/home/koolezt/apps/koolezt-creative-factory/.env.production
-ExecStart=/usr/bin/pnpm start:worker
+ExecStart=/usr/bin/node --enable-source-maps dist/server/worker.mjs
 Restart=on-failure
 RestartSec=5
 KillSignal=SIGTERM
