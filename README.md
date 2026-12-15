@@ -138,6 +138,13 @@ Everything is in the shared renderer `packages/media/src/plan-video-renderer.ts`
 - Tests: `tests/motion-pack.test.ts`, including a real render through every new move and transition that measures -14 LUFS on the output.
 - Step B (planned): Whisper word timings, libass animated word captions, cuts on the spoken word, light sweep and LED glow.
 
+### Where videos render: server or PC (branch `claude/ad-render-server`, 2026-12-15)
+The new VPS runs only Creative Factory and Publisher, so **ad videos render on the server by default**; the PC is used when the owner chooses it.
+- **Switch:** on the Make videos page, **Render ad videos on: the server / my PC** (owner only; `GET/PUT /api/render-settings`, table `render_settings`, migration 0037; no row means the server). It applies to every ad video still waiting to render.
+- **The server:** a prepared video renders on the VPS at once (same renderer, low priority, 2 threads, waits while the load is above `VIDEO_RENDER_MAX_LOAD`), and the PC's claim for ad videos gets nothing, so the PC never takes one.
+- **My PC:** as described below: the PC renders, the server takes over when the PC is off, slow or fails.
+- **Paper (breed and idea) videos always render on the PC:** they record a 3D page in a browser, which the server has no graphics card for. They wait for the PC to be on.
+
 ### PC render worker (branch `claude/pc-render-worker`, 2026-12-08)
 Videos render on the owner's PC (HUNGNVPC: i5-12400F, RTX 3060, on 9 AM–9 PM) when it is online, and on the VPS when it is not. Same renderer either way (`PlanVideoRenderer`), so a video looks the same wherever it was made.
 - **Flow:** **Make selected videos** queues a `RENDER_VIDEO` job as before. The VPS worker makes the voiceover (the paid call, once) and stores the voice and music in S3. It then writes a **render recipe** (scene files by storage key + sha256, sizes, moves, captions, focus point, punch, transitions, voice length, style) into `plan_render_jobs` (migration 0032) as `WAITING`.

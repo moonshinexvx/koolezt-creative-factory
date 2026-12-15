@@ -7,7 +7,7 @@ import multipart from "@fastify/multipart";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DomainError, planRenderFiles, recipeToRenderInput, SERVER_RENDER_WORKER_ID } from "@koolezt/domain";
 import type { PlanRenderRecipe } from "@koolezt/domain";
-import { DesktopCompositionProvider, InMemoryPlanRenderJobStore, InMemoryRenderWorkerIdentityStore } from "@koolezt/infrastructure";
+import { DesktopCompositionProvider, InMemoryPlanRenderJobStore, InMemoryRenderSettingsStore, InMemoryRenderWorkerIdentityStore } from "@koolezt/infrastructure";
 import { buildPlanVideoArguments, FfprobeMediaInspector, LocalStorageProvider, PlanVideoRenderer } from "@koolezt/media";
 import { RenderWorkerClient } from "../apps/render-worker/src/client.js";
 import { renderJob } from "../apps/render-worker/src/job.js";
@@ -186,8 +186,10 @@ describe("worker API for plan videos", () => {
     const enrolled = await identities.enroll({ setupCode: enrollment.setupCode, workerVersion: "2.0.0", protocolVersion: "render-worker/v1" });
     const job = await planRenders.ensure({ videoId: "video-1", operationKey: "plan:1", recipe: own });
     const inspection = { passed: true, durationMs: 15_000 };
+    const renderSettings = new InMemoryRenderSettingsStore();
+    await renderSettings.setAdVideos("PC");
     const runtime = {
-      renderWorkerToken: "", renderWorkerIdentities: identities, planRenders, renderWorkerLeaseMs: 120_000, renderWorkerMaxOutputBytes: 10_000_000, storage, durableMediaStore: undefined,
+      renderWorkerToken: "", renderWorkerIdentities: identities, planRenders, renderSettings, renderWorkerLeaseMs: 120_000, renderWorkerMaxOutputBytes: 10_000_000, storage, durableMediaStore: undefined,
       mediaInspector: { inspect: vi.fn(async () => inspection) },
       winnerVideoStore: { getVideo: async () => ({ id: "video-1", batchId: "batch-1" }), getBatch: async () => ({ id: "batch-1", productId: "product-1" }) }
     };
@@ -198,7 +200,7 @@ describe("worker API for plan videos", () => {
     registerPlanRenderRoutes(app, runtime as never);
     const auth = { authorization: `Bearer ${enrolled.token}` };
     const identity = { workerId: enrolled.worker.id, protocolVersion: "render-worker/v1", workerVersion: "2.0.0", encoders: ["h264_nvenc"], capabilities: ["plan-video-v1"] };
-    return { app, auth, identity, job, planRenders, identities, photo, inspection, runtime, workerId: enrolled.worker.id };
+    return { app, auth, identity, job, planRenders, identities, renderSettings, photo, inspection, runtime, workerId: enrolled.worker.id };
   }
 
   it("hands a job only to an enrolled worker that can render plan videos, with its files", async () => {
@@ -206,6 +208,11 @@ describe("worker API for plan videos", () => {
     expect((await setup.app.inject({ method: "POST", url: "/api/render-worker/v1/plan-jobs/claim", payload: setup.identity })).statusCode).toBe(401);
     expect((await setup.app.inject({ method: "POST", url: "/api/render-worker/v1/plan-jobs/claim", headers: { authorization: "Bearer other" }, payload: setup.identity })).statusCode).toBe(401);
     expect((await setup.app.inject({ method: "POST", url: "/api/render-worker/v1/plan-jobs/claim", headers: setup.auth, payload: { ...setup.identity, capabilities: ["standard-render-v1"] } })).statusCode).toBe(204);
+    // Ad videos set to render on the server are never given to the PC.
+    await setup.renderSettings.setAdVideos("SERVER");
+    expect((await setup.app.inject({ method: "POST", url: "/api/render-worker/v1/plan-jobs/claim", headers: setup.auth, payload: setup.identity })).statusCode).toBe(204);
+    expect(await setup.planRenders.get(setup.job.id)).toMatchObject({ state: "WAITING" });
+    await setup.renderSettings.setAdVideos("PC");
     const claimed = await setup.app.inject({ method: "POST", url: "/api/render-worker/v1/plan-jobs/claim", headers: setup.auth, payload: setup.identity });
     expect(claimed.statusCode).toBe(200);
     const body = claimed.json() as PlanJobManifest;
@@ -274,7 +281,9 @@ describe("PC render worker end to end", () => {
     const job = await planRenders.ensure({ videoId: "video-1", operationKey: "plan:e2e", recipe: own });
     const app = Fastify();
     await app.register(multipart, { limits: { files: 1, fileSize: 100_000_000 } });
-    registerPlanRenderRoutes(app, { renderWorkerToken: "", renderWorkerIdentities: identities, planRenders, renderWorkerLeaseMs: 120_000, renderWorkerMaxOutputBytes: 100_000_000, storage, durableMediaStore: undefined,
+    const renderSettings = new InMemoryRenderSettingsStore();
+    await renderSettings.setAdVideos("PC");
+    registerPlanRenderRoutes(app, { renderWorkerToken: "", renderWorkerIdentities: identities, planRenders, renderSettings, renderWorkerLeaseMs: 120_000, renderWorkerMaxOutputBytes: 100_000_000, storage, durableMediaStore: undefined,
       mediaInspector: new FfprobeMediaInspector(mediaRoot, ffprobe), winnerVideoStore: { getVideo: async () => ({ id: "video-1", batchId: "batch-1" }), getBatch: async () => ({ id: "batch-1", productId: "product-1" }) } } as never);
     const address = await app.listen({ host: "127.0.0.1", port: 0 });
     try {

@@ -490,6 +490,12 @@ export type PlanRenderJob = Readonly<{
 }>;
 export type PlanRenderClaim = Readonly<{ job: PlanRenderJob; leaseToken: string }>;
 /** Render jobs for plan videos. A lease token (only its hash is stored) proves which worker holds a job; an expired lease lets another worker take it. */
+/** Where ad (plan) videos render: SERVER (the VPS, at once; the PC is never given them) or PC (the PC, the server as backup). */
+export type AdRenderPlace = "SERVER" | "PC";
+export interface RenderSettingsRepository {
+  adVideos(): Promise<AdRenderPlace>;
+  setAdVideos(place: AdRenderPlace): Promise<AdRenderPlace>;
+}
 export interface PlanRenderJobStore {
   ensure(input: Readonly<{ videoId: string; operationKey: string; recipe: PlanRenderRecipe }>): Promise<PlanRenderJob>;
   get(id: string): Promise<PlanRenderJob>;

@@ -16,22 +16,28 @@ const statusText = (video: any): string => {
   return statusLabel[video.status] ?? video.status;
 };
 
-/** The PC render worker: online or not, and a one-time setup code to connect a PC. */
+/** Where ad videos render (server or PC), the PC render worker online or not, and a one-time setup code to connect a PC. */
 function PcRenderer() {
   const [status, setStatus] = useState<{ online: boolean; workers: any[] } | undefined>();
+  const [place, setPlace] = useState<"SERVER" | "PC" | undefined>();
   const [code, setCode] = useState<{ setupCode: string; expiresAt: string } | undefined>();
   const [error, setError] = useState("");
   useEffect(() => {
     const check = () => void api("/api/render-workers/status").then(setStatus).catch(() => undefined);
     check();
+    void api("/api/render-settings").then((settings: { adVideos: "SERVER" | "PC" }) => setPlace(settings.adVideos)).catch(() => undefined);
     const timer = window.setInterval(check, 30_000);
     return () => window.clearInterval(timer);
   }, []);
   if (!status) return null;
   const pc = status.workers.find((worker) => worker.capabilities?.includes("plan-video-v1"));
+  const choose = (next: "SERVER" | "PC") => void api("/api/render-settings", "PUT", { adVideos: next }).then((settings: { adVideos: "SERVER" | "PC" }) => setPlace(settings.adVideos)).catch((reason) => setError(reason instanceof Error ? reason.message : "Could not save."));
+  const pcName = pc?.machineName ?? pc?.displayName ?? "your PC";
   return <div className="pc-renderer small">
+    {place && <label>Render ad videos on <select value={place} onChange={(event) => choose(event.target.value as "SERVER" | "PC")}><option value="SERVER">the server</option><option value="PC">my PC</option></select></label>}
     <span className={`pc-badge ${status.online ? "online" : "offline"}`}>{status.online ? "PC online" : "PC offline"}</span>
-    <span className="muted">{status.online ? `Videos are rendered on ${pc?.machineName ?? pc?.displayName ?? "your PC"}${pc?.encoders?.[0] === "h264_nvenc" ? " with the graphics card" : ""}.` : "Videos are rendered on the server (slower). Start the render worker on your PC to use it."}</span>
+    <span className="muted">{place === "SERVER" ? "Ad videos render on the server. Paper (breed and idea) videos still need the PC."
+      : status.online ? `Ad videos render on ${pcName}${pc?.encoders?.[0] === "h264_nvenc" ? " with the graphics card" : ""}; the server takes over if the PC is off or busy.` : "Ad videos render on the server until the PC is on. Start the render worker on your PC to use it."}</span>
     {!status.online && !code && <button type="button" className="compact" onClick={() => void api("/api/render-workers/enrollments", "POST", { displayName: "PC render worker" }).then(setCode).catch((reason) => setError(reason instanceof Error ? reason.message : "Could not make a setup code."))}>Connect a PC</button>}
     {code && <span>Setup code <b className="setup-code">{code.setupCode}</b> <span className="muted">(works once, until {new Date(code.expiresAt).toLocaleTimeString()})</span></span>}
     {error && <span className="error">{error}</span>}

@@ -30,6 +30,7 @@ export {
 export type { DesktopRenderClaim, DesktopRenderJob, DesktopRenderJobState, DesktopRenderJobStore } from "./desktop-render.js";
 export { InMemoryRenderWorkerIdentityStore, PostgresRenderWorkerIdentityStore } from "./render-worker-auth.js";
 export { InMemoryPlanRenderJobStore, PostgresPlanRenderJobStore } from "./plan-render.js";
+export { InMemoryRenderSettingsStore, PostgresRenderSettingsStore } from "./render-settings.js";
 export { PostgresVariantFactoryStore } from "./variant-factory.js";
 export { PostgresProjectArchiveStore } from "./project-archive.js";
 export { PostgresVariantCreativePackageStore } from "./variant-creative-packages.js";

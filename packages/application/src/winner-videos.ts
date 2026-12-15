@@ -3,7 +3,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { loadavg, tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { DomainError, HOOK_TYPES, planRenderFiles, recipeToRenderInput, SERVER_RENDER_WORKER_ID, META_CTA_BUTTONS, MUSIC_MOODS, REVIEW_CHECKS, sceneImagePrompt, VIDEO_CAPTION_STYLES, VIDEO_FORMATS, VIDEO_PLAN_MOTIONS, VIDEO_PLAN_STYLES, VIDEO_TRANSITIONS, VOICE_NAMES } from "@koolezt/domain";
-import type { GeneratedAsset, PlanRenderFile, PlanRenderJob, PlanRenderJobStore, PlanRenderRecipe, PlanRenderRecipeScene, RecipeRenderInput, CreativeBrief, CreativeDnaTranscriber, MetaAdCopy, CreativeDnaRepository, CreativeProvider, FactoryRepository, SceneImageProvider, StorageProvider, VideoPlan, VideoPlanInput, VideoPlanScene, VideoPlanStyle, VoiceProvider, WinnerJob, WinnerJobRepository, WinnerVideo, WinnerVideoBatch, WinnerVideoRepository } from "@koolezt/domain";
+import type { AdRenderPlace, GeneratedAsset, PlanRenderFile, PlanRenderJob, PlanRenderJobStore, PlanRenderRecipe, PlanRenderRecipeScene, RecipeRenderInput, CreativeBrief, CreativeDnaTranscriber, MetaAdCopy, CreativeDnaRepository, CreativeProvider, FactoryRepository, SceneImageProvider, StorageProvider, VideoPlan, VideoPlanInput, VideoPlanScene, VideoPlanStyle, VoiceProvider, WinnerJob, WinnerJobRepository, WinnerVideo, WinnerVideoBatch, WinnerVideoRepository } from "@koolezt/domain";
 
 /** The renderer the service needs; implemented by PlanVideoRenderer in @koolezt/media. */
 export interface VideoRenderer {
@@ -233,6 +233,8 @@ export class WinnerVideoService {
      * taken it within pcWaitMs, or when the PC failed it.
      */
     planRenders?: PlanRenderJobStore; desktopWorkerOnline?: () => Promise<boolean>; pcWaitMs?: number;
+    /** The owner's choice: SERVER renders here at once (the PC is not given ad videos); PC waits for the PC as above. */
+    adRenderPlace?: () => Promise<AdRenderPlace>;
   }>) {}
 
   private now() { return (this.d.now ?? (() => new Date()))().toISOString(); }
@@ -641,6 +643,7 @@ export class WinnerVideoService {
       return this.renderOnServer(video, planJob);
     }
     if (planJob.state === "WAITING") {
+      if ((await this.d.adRenderPlace?.().catch(() => "SERVER" as const)) === "SERVER") return this.renderOnServer(video, planJob);
       const online = this.d.desktopWorkerOnline ? await this.d.desktopWorkerOnline().catch(() => false) : false;
       const waitedMs = Date.parse(this.now()) - Date.parse(planJob.createdAt);
       return online && waitedMs < (this.d.pcWaitMs ?? 10 * 60_000) ? wait("Waiting for the PC to render.") : this.renderOnServer(video, planJob);

@@ -78,6 +78,8 @@ export function registerPlanRenderRoutes(app: FastifyInstance, runtime: Runtime)
     if (!(await authorized(request, input.workerId))) return refuse(reply);
     await heartbeat(request, input.workerId, false, input);
     if (!input.capabilities.includes(PLAN_VIDEO_CAPABILITY)) return reply.code(204).send();
+    // ad videos set to render on the server are never given to a PC
+    if ((await runtime.renderSettings.adVideos()) === "SERVER") return reply.code(204).send();
     const claim = await runtime.planRenders.claim(input.workerId, runtime.renderWorkerLeaseMs);
     if (!claim) return reply.code(204).send();
     await heartbeat(request, input.workerId, true, input);

@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { canonicalizeVideoPlan, CreativeDnaService, missingVoiceEnding, spreadScenePhotos, CreativeFactoryService, WinnerJobRunner, WinnerVideoService } from "@koolezt/application";
 import type { VideoRenderer } from "@koolezt/application";
-import { InMemoryCreativeDnaStore, InMemoryCreativeStrategyStore, InMemoryFactoryRepository, InMemoryPlanRenderJobStore, InMemoryWinnerJobStore, InMemoryWinnerVideoStore } from "@koolezt/infrastructure";
+import { InMemoryCreativeDnaStore, InMemoryCreativeStrategyStore, InMemoryFactoryRepository, InMemoryPlanRenderJobStore, InMemoryRenderSettingsStore, InMemoryWinnerJobStore, InMemoryWinnerVideoStore } from "@koolezt/infrastructure";
 import { FakeExternalMediaDeliveryProvider, InlineCompositionOutputIngestor, LocalReadyPublisher, LocalStorageProvider, MetadataMediaInspector, PlanVideoRenderer, buildPlanVideoArguments, planTimeline, voiceTempoFor, wrapText } from "@koolezt/media";
 import { FakeCompositionProvider, FakeCreativeProvider, FakeSceneImageProvider, FakeVideoGenerationProvider, FakeVoiceProvider } from "@koolezt/providers";
 import { sceneImagePrompt, SERVER_RENDER_WORKER_ID } from "@koolezt/domain";
@@ -570,6 +570,31 @@ describe("rendering on the PC", () => {
       await planRenders.succeed(claim.job.id, "pc-1", claim.leaseToken, { assetId: output.id, sha256: output.sha256, durationMs: 15_200 });
       expect(await setup.service.renderVideo(job)).toEqual({ status: "COMPLETED" });
       expect(await setup.videos.getVideo(video.id)).toMatchObject({ status: "READY", outputAssetId: output.id, durationMs: 15_200 });
+      expect(setup.renderer.render).not.toHaveBeenCalled();
+    } finally { await setup.dispose(); }
+  });
+
+  it("renders on the server at once when the owner chose the server, even with the PC online", async () => {
+    const planRenders = new InMemoryPlanRenderJobStore();
+    const settings = new InMemoryRenderSettingsStore();
+    const setup = await harness({ extra: { planRenders, desktopWorkerOnline: async () => true, adRenderPlace: () => settings.adVideos() } });
+    try {
+      expect(await settings.adVideos()).toBe("SERVER");
+      const { video } = await queued(setup);
+      expect((await setup.videos.getVideo(video.id)).status).toBe("READY");
+      expect(setup.renderer.render).toHaveBeenCalledTimes(1);
+      expect((await planRenders.latestForVideos([video.id]))[0]).toMatchObject({ state: "SUCCEEDED", workerId: SERVER_RENDER_WORKER_ID });
+    } finally { await setup.dispose(); }
+  });
+
+  it("waits for the PC when the owner chose the PC", async () => {
+    const planRenders = new InMemoryPlanRenderJobStore();
+    const settings = new InMemoryRenderSettingsStore();
+    await settings.setAdVideos("PC");
+    const setup = await harness({ extra: { planRenders, desktopWorkerOnline: async () => true, adRenderPlace: () => settings.adVideos() } });
+    try {
+      const { job } = await queued(setup);
+      expect(job).toMatchObject({ status: "PENDING", lastError: "Waiting for the PC to render." });
       expect(setup.renderer.render).not.toHaveBeenCalled();
     } finally { await setup.dispose(); }
   });
