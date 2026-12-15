@@ -5,7 +5,7 @@ import { extname, join } from "node:path";
 import { DomainError } from "@koolezt/domain";
 import type {
   BreedArt, BreedArtRepository, BreedArtRequest, BreedClip, BreedClipLine, BreedClipRecipe, BreedClipRepository, BreedPose, BreedScript, BreedSpecies,
-  BreedVideo, BreedVideoRepository, GeneratedAsset, PlanRenderFile, SceneImageProvider, StorageProvider, VoiceProvider
+  BreedVideo, BreedVideoRepository, GeneratedAsset, PlacePhoto, PlanRenderFile, SceneImageProvider, StorageProvider, VoiceProvider
 } from "@koolezt/domain";
 
 /** Papercut breed videos: the start, the pause between two lines, and the time after the last line. */
@@ -38,6 +38,24 @@ export function breedPropPrompt(breed: string, line: string): string {
   return `A single papercraft prop that shows this fact about the ${breed} visually: "${line}". One simple, clear object or tiny scene (for example a landmark, an object or a symbol), without any animal or person, built from solid cardstock with no see-through holes, no lace or openwork, no text, no letters, no numbers. ${BREED_ART_STYLE}`;
 }
 
+/** The paper scene of one line of a place video (no people, no text). */
+export function placeArtPrompt(place: string, line: string): string {
+  return `A single papercraft scene piece that shows this moment in the history of ${place} visually: "${line}". One simple, clear scene (buildings, a landmark, a river, objects of the time), without any person, built from solid cardstock with no see-through holes, no lace or openwork, no text, no letters, no numbers, no flags of any country. ${BREED_ART_STYLE}`;
+}
+/** What a photo art item stores in its prompt: the photo and the caption the video shows under it. */
+export type PlacePhotoArt = Readonly<{ photo: PlacePhoto; caption: string }>;
+/** The lines of a place video: paper art for the hook and each line, or the framed photo of a line when it has one. */
+export function placeClipLines(script: BreedScript, scriptIndex: number, art: ReadonlySet<string>): readonly Readonly<{ text: string; pose: BreedPose; prop?: string }>[] {
+  const pick = (...keys: string[]) => keys.find((key) => art.has(key));
+  const hook = pick(`prop:${scriptIndex}:h`);
+  return [
+    { text: script.hook, pose: "sit", ...(hook ? { prop: hook } : {}) },
+    ...script.beats.map((beat, index) => { const prop = pick(`photo:${scriptIndex}:${index}`, `prop:${scriptIndex}:${index}`); return { text: beat.text, pose: "sit" as const, ...(prop ? { prop } : {}) }; }),
+    { text: script.ending, pose: "wave" }
+  ];
+}
+
+const PLACE_VOICE = "A calm, warm local storyteller sharing the history of a place in a short social video. Clear and steady pacing; respectful and serious on war years. Say local place names the local way.";
 const ACTIVE_ART = new Set(["PENDING", "RUNNING"]);
 const fileOf = (asset: GeneratedAsset, extension: string): PlanRenderFile => ({ storageKey: asset.storageKey, sha256: asset.sha256, extension, byteSize: asset.byteSize });
 const extensionOf = (asset: GeneratedAsset) => (asset.mimeType === "image/png" ? "png" : asset.mimeType === "image/webp" ? "webp" : "jpg");
@@ -67,6 +85,9 @@ type Dependencies = Readonly<{
   images?: SceneImageProvider; voice?: VoiceProvider; voiceProfileId?: string;
   probe: (path: string) => Promise<Readonly<{ durationMs?: number }>>;
   musicRoot?: string; propsPerScript?: number; now?: () => Date;
+  /** Place videos: downloads a free-licence photo, and frames it with its caption and credit (a PNG). */
+  photos?: Readonly<{ download(photo: PlacePhoto): Promise<Uint8Array> }>;
+  framePhoto?: (photo: Uint8Array, text: Readonly<{ caption: string; author: string; licence: string }>) => Promise<Uint8Array>;
 }>;
 
 /**
@@ -96,12 +117,29 @@ export class BreedPapercutService {
     const breed = await this.d.breeds.get(breedVideoId);
     const approved = this.approvedScripts(breed);
     if (!approved.length) throw new DomainError("BREED_SCRIPTS_NOT_APPROVED", "Approve at least one script first.");
+    if (breed.species === "PLACE") return this.d.art.ensure(breedVideoId, this.placeArt(breed, approved), this.timestamp());
     const perScript = this.d.propsPerScript ?? BREED_PROPS_PER_SCRIPT;
     const items: BreedArtRequest[] = [
       ...(["sit", "wave", "side", "happy"] as const).map((pose) => ({ key: `pose:${pose}`, prompt: breedPosePrompt(breed.species, breed.breed, pose) })),
       ...approved.flatMap(({ script, index }) => script.beats.slice(0, perScript).map((beat, line) => ({ key: `prop:${index}:${line}`, prompt: breedPropPrompt(breed.breed, beat.text) })))
     ];
     return this.d.art.ensure(breedVideoId, items, this.timestamp());
+  }
+  /** A place: a paper scene for the hook and for every line without a photo, and the framed photo of every line with one. */
+  private placeArt(breed: BreedVideo, approved: ReturnType<BreedPapercutService["approvedScripts"]>): BreedArtRequest[] {
+    if (!this.d.photos || !this.d.framePhoto) {
+      if (approved.some(({ script }) => script.beats.some((beat) => beat.photo))) throw new DomainError("PLACE_PHOTOS_NOT_CONFIGURED", "Photo framing is not set up on this server.");
+    }
+    const photos = new Map((breed.factSheet?.photos ?? []).map((photo) => [photo.id, photo]));
+    return approved.flatMap(({ script, index }) => [
+      { key: `prop:${index}:h`, prompt: placeArtPrompt(breed.breed, script.hook) },
+      ...script.beats.map((beat, line) => {
+        const photo = beat.photo ? photos.get(beat.photo) : undefined;
+        return photo && beat.photoCaption
+          ? { key: `photo:${index}:${line}`, prompt: JSON.stringify({ photo, caption: beat.photoCaption } satisfies PlacePhotoArt) }
+          : { key: `prop:${index}:${line}`, prompt: placeArtPrompt(breed.breed, beat.text) };
+      })
+    ]);
   }
   redoArt(artId: string) { return this.d.art.redo(artId, this.timestamp()); }
 
@@ -118,7 +156,7 @@ export class BreedPapercutService {
         const asset = await this.d.storage.getAsset(sit.assetId);
         referenceImages.push({ bytes: await this.d.storage.read(asset.storageKey), mimeType: asset.mimeType });
       }
-      const image = await this.d.images.generate({ prompt: art.prompt, referenceImages });
+      const image = art.key.startsWith("photo:") ? await this.framedPhoto(art.prompt) : await this.d.images.generate({ prompt: art.prompt, referenceImages });
       const asset = await this.d.storage.put(`breed-art/${art.breedVideoId}/${art.key.replace(/:/g, "-")}-${art.id.slice(0, 8)}.${image.extension}`, {
         bytes: image.bytes, mimeType: image.mimeType, extension: image.extension, metadata: { projectId: art.breedVideoId, purpose: "BREED_ART", breedArtKey: art.key }
       });
@@ -131,6 +169,14 @@ export class BreedPapercutService {
     return true;
   }
 
+  /** A place photo: downloaded from Commons and framed with its caption and credit (no paid call). */
+  private async framedPhoto(prompt: string) {
+    if (!this.d.photos || !this.d.framePhoto) throw new DomainError("PLACE_PHOTOS_NOT_CONFIGURED", "Photo framing is not set up on this server.");
+    const { photo, caption } = JSON.parse(prompt) as PlacePhotoArt;
+    const bytes = await this.d.framePhoto(await this.d.photos.download(photo), { caption, author: photo.author, licence: photo.licence });
+    return { bytes, mimeType: "image/png", extension: "png", model: "wikimedia-commons" };
+  }
+
   /** Asks for the video of one approved script; the four poses must be ready (props that are not ready are left out). */
   async requestClip(breedVideoId: string, scriptIndex: number, actor: string): Promise<BreedClip> {
     if (!this.d.voice) throw new DomainError("BREED_VOICE_NOT_CONFIGURED", "OpenAI voice is not set up (OPENAI_API_KEY).");
@@ -139,6 +185,12 @@ export class BreedPapercutService {
     if (!script) throw new DomainError("BREED_SCRIPT_NOT_FOUND", "This script was not found.");
     if (!script.approvedAt) throw new DomainError("BREED_SCRIPT_NOT_APPROVED", "Approve this script first.");
     const art = await this.d.art.list([breedVideoId]);
+    if (breed.species === "PLACE") {
+      const own = art.filter((item) => item.key.startsWith(`prop:${scriptIndex}:`) || item.key.startsWith(`photo:${scriptIndex}:`));
+      if (!own.some((item) => item.status === "READY")) throw new DomainError("BREED_ART_NOT_READY", "Make the paper art first.");
+      if (own.some((item) => ACTIVE_ART.has(item.status))) throw new DomainError("BREED_ART_NOT_READY", "The pictures of this script are still being made.");
+      return this.d.clips.request(breedVideoId, scriptIndex, actor, this.timestamp());
+    }
     const poses = ["sit", "wave", "side", "happy"].map((pose) => art.find((item) => item.key === `pose:${pose}`));
     if (poses.some((item) => item?.status !== "READY")) throw new DomainError("BREED_ART_NOT_READY", "Make the paper art first: the four poses must be ready.");
     if (art.some((item) => item.key.startsWith(`prop:${scriptIndex}:`) && ACTIVE_ART.has(item.status))) throw new DomainError("BREED_ART_NOT_READY", "The props of this script are still being made.");
@@ -166,22 +218,24 @@ export class BreedPapercutService {
     const script = breed.factSheet?.scripts[clip.scriptIndex];
     if (!script?.approvedAt) throw new DomainError("BREED_SCRIPT_NOT_APPROVED", "This script is no longer approved.");
     const art = (await this.d.art.list([breed.id])).filter((item) => item.status === "READY" && item.assetId);
+    const place = breed.species === "PLACE";
     const images: Record<string, PlanRenderFile> = {};
     for (const item of art) {
       const name = item.key.startsWith("pose:") ? item.key.slice(5) : item.key;
-      if (!item.key.startsWith("pose:") && !item.key.startsWith(`prop:${clip.scriptIndex}:`)) continue;
+      const own = item.key.startsWith(`prop:${clip.scriptIndex}:`) || (place && item.key.startsWith(`photo:${clip.scriptIndex}:`));
+      if (!own && (place || !item.key.startsWith("pose:"))) continue;
       const asset = await this.d.storage.getAsset(item.assetId!);
       images[name] = fileOf(asset, extensionOf(asset));
     }
-    if (!["sit", "wave", "side", "happy"].every((pose) => images[pose])) throw new DomainError("BREED_ART_NOT_READY", "The four poses must be ready.");
-    const lines = breedClipLines(script, clip.scriptIndex, new Set(Object.keys(images)));
+    if (!place && !["sit", "wave", "side", "happy"].every((pose) => images[pose])) throw new DomainError("BREED_ART_NOT_READY", "The four poses must be ready.");
+    const lines = place ? placeClipLines(script, clip.scriptIndex, new Set(Object.keys(images))) : breedClipLines(script, clip.scriptIndex, new Set(Object.keys(images)));
     const root = await mkdtemp(join(tmpdir(), "koolezt-breed-clip-"));
     try {
       const folder = `breed-videos/${breed.id}/${clip.id}`;
       const metadata = { projectId: breed.id, purpose: "BREED_VOICE" };
       const voiced: { file: PlanRenderFile; durationMs: number }[] = [];
       for (const [index, line] of lines.entries()) {
-        const submission = await voice.submit({ voiceProfileId: this.d.voiceProfileId ?? "default", script: line.text, instructions: "Warm, upbeat and curious, like a friendly storyteller sharing a fun pet fact in a short social video. Clear and lively." },
+        const submission = await voice.submit({ voiceProfileId: this.d.voiceProfileId ?? "default", script: line.text, instructions: place ? PLACE_VOICE : "Warm, upbeat and curious, like a friendly storyteller sharing a fun pet fact in a short social video. Clear and lively." },
           { operationKey: `breed-voice:${clip.id}:${clip.updatedAt}:${index}`, projectId: breed.id, targetId: clip.id });
         const result = await voice.getStatus(submission.providerTaskId);
         if (result.state !== "SUCCEEDED") throw new DomainError("BREED_VOICE_FAILED", result.state === "FAILED" ? result.message : "The voice is not ready.");
@@ -194,7 +248,8 @@ export class BreedPapercutService {
       }
       const timeline = breedClipTimeline(voiced.map((item) => item.durationMs));
       const recipeLines: BreedClipLine[] = lines.map((line, index) => ({ ...line, startMs: timeline.starts[index]!, durationMs: Math.round(voiced[index]!.durationMs), voice: voiced[index]!.file }));
-      const musicPath = await this.musicFor(clip.id);
+      // a place video gets the page's own quiet felt-piano score, never the upbeat pet tracks
+      const musicPath = place ? undefined : await this.musicFor(clip.id);
       const musicExtension = musicPath ? extname(musicPath).slice(1).toLowerCase() : "";
       const music = musicPath ? await this.d.storage.put(`${folder}/music.${musicExtension}`, {
         bytes: new Uint8Array(await readFile(musicPath)), mimeType: musicExtension === "wav" ? "audio/wav" : musicExtension === "m4a" || musicExtension === "aac" ? "audio/aac" : musicExtension === "ogg" ? "audio/ogg" : "audio/mpeg", extension: musicExtension, metadata

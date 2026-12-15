@@ -52,7 +52,8 @@ export { BREED_LIST_LIMIT, BREED_MIN_BEATS, BREED_SCRIPTS_PER_BREED, BREED_WORDS
 export type { BreedProduct, BreedResearcher, BreedResearchResult } from "./breed-videos.js";
 export { BREED_POST_DAYS, BREED_POST_HOUR_VN, BreedAutopilotService, breedReelCaption, nextBreedPostTime } from "./breed-autopilot.js";
 export type { BreedNotifier, BreedReelPublisher, BreedReelStatus } from "./breed-autopilot.js";
-export { BREED_ART_STYLE, BREED_CLIP_FPS, BREED_CLIP_GAP_MS, BREED_CLIP_START_MS, BREED_CLIP_TAIL_MS, BREED_PROPS_PER_SCRIPT, BreedPapercutService, breedClipLines, breedClipTimeline, breedPosePrompt, breedPropPrompt } from "./breed-papercut.js";
+export { BREED_ART_STYLE, BREED_CLIP_FPS, BREED_CLIP_GAP_MS, BREED_CLIP_START_MS, BREED_CLIP_TAIL_MS, BREED_PROPS_PER_SCRIPT, BreedPapercutService, breedClipLines, breedClipTimeline, breedPosePrompt, breedPropPrompt, placeArtPrompt, placeClipLines } from "./breed-papercut.js";
+export type { PlacePhotoArt } from "./breed-papercut.js";
 export { AdResearchService, adStrength, landingImage, landingUrl, parseResearchTab, researchDate } from "./ad-research.js";
 export type { AdResearchView, AdStrength } from "./ad-research.js";
 export type { JobOutcome, VideoRenderer } from "./winner-videos.js";

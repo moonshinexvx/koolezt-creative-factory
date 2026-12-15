@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api } from "./api.js";
 import "./breeds.css";
 
-const TOPIC_LABEL: Record<string, string> = { ORIGIN: "Origin", HISTORY: "History", SIZE: "Size", LIFESPAN: "Lifespan", COAT: "Coat", TEMPERAMENT: "Temperament", CARE: "Care", HEALTH: "Health", FUN_FACT: "Fun fact" };
+const TOPIC_LABEL: Record<string, string> = { ORIGIN: "Origin", HISTORY: "History", SIZE: "Size", LIFESPAN: "Lifespan", COAT: "Coat", TEMPERAMENT: "Temperament", CARE: "Care", HEALTH: "Health", FUN_FACT: "Fun fact", NAME: "Name", WAR: "War years", REBUILD: "Rebuilding", TODAY: "Today" };
+const KIND_LABEL: Record<string, string> = { DOG: "Dog", CAT: "Cat", PLACE: "Place" };
 const STATUS_LABEL: Record<string, string> = { QUEUED: "On the list", PENDING: "Waiting", RUNNING: "Researching…", READY: "Ready to review", FAILED: "Failed", APPROVED: "All approved" };
 const FACT_LABEL: Record<string, string> = { VERIFIED: "Checked: 2+ websites agree", ONE_SOURCE: "Only one source", CONFLICT: "Sources disagree" };
 const FACT_ORDER = ["VERIFIED", "CONFLICT", "ONE_SOURCE"];
@@ -22,14 +23,14 @@ export function usageText(usage: any): string {
 const POSE_LABEL: Record<string, string> = { "pose:sit": "Sitting", "pose:wave": "Waving", "pose:side": "Side view", "pose:happy": "Happy" };
 const ART_STATUS: Record<string, string> = { PENDING: "Waiting", RUNNING: "Drawing…", READY: "Ready", FAILED: "Failed" };
 const CLIP_STATUS: Record<string, string> = { QUEUED: "Waiting", PREPARING: "Making the voice…", WAITING: "Waiting for the PC", RENDERING: "The PC is making the video", READY: "Ready", FAILED: "Failed" };
-const artLabel = (key: string) => POSE_LABEL[key] ?? key.replace(/^prop:(\d+):(\d+)$/, (_, video, line) => `Video ${Number(video) + 1}, fact ${Number(line) + 1}`);
+const artLabel = (key: string) => POSE_LABEL[key] ?? key.replace(/^prop:(\d+):h$/, (_, video) => `Video ${Number(video) + 1}, hook`).replace(/^(prop|photo):(\d+):(\d+)$/, (_, kind, video, line) => `Video ${Number(video) + 1}, ${kind === "photo" ? "photo" : "fact"} ${Number(line) + 1}`);
 /** Images the model makes per breed: GPT-Image-2.5 Flare at low quality for a 720x1280 picture, roughly (plus the reference picture sent with each pose). */
 const IMAGE_COST = "about $0.01";
 
 /** The breed drawn as paper cut-outs (four poses, made once) and a paper prop per fact line; each image is one paid call. */
-function PaperArt({ art, status, working, onMake, onRedo }: Readonly<{ art: readonly any[]; status: any; working: boolean; onMake: () => void; onRedo: (item: any) => void }>) {
+function PaperArt({ art, status, working, place, onMake, onRedo }: Readonly<{ art: readonly any[]; status: any; working: boolean; place: boolean; onMake: () => void; onRedo: (item: any) => void }>) {
   const poses = art.filter((item) => item.key.startsWith("pose:")).sort((a, b) => Object.keys(POSE_LABEL).indexOf(a.key) - Object.keys(POSE_LABEL).indexOf(b.key));
-  const props = art.filter((item) => item.key.startsWith("prop:"));
+  const props = art.filter((item) => item.key.startsWith("prop:") || item.key.startsWith("photo:"));
   const tile = (item: any) => <figure key={item.id} className={`breed-art a-${item.status.toLowerCase()}`}>
     {item.status === "READY" && item.assetId ? <a href={`/api/assets/${item.assetId}`} target="_blank" rel="noreferrer"><img src={`/api/assets/${item.assetId}`} alt={artLabel(item.key)} loading="lazy" /></a> : <div className="breed-art-empty">{ART_STATUS[item.status]}</div>}
     <figcaption><span>{artLabel(item.key)}</span>{(item.status === "READY" || item.status === "FAILED") && <button type="button" className="breed-redo" disabled={working} onClick={() => onRedo(item)}>Redo</button>}</figcaption>
@@ -37,7 +38,7 @@ function PaperArt({ art, status, working, onMake, onRedo }: Readonly<{ art: read
   </figure>;
   return <section className="card breed-paper">
     <h3>Paper art</h3>
-    <p className="muted small">OpenAI draws the breed as paper cut-outs (sitting, waving, side view, happy) and one paper prop for the first facts of each approved video. The videos use these pictures.</p>
+    <p className="muted small">{place ? "OpenAI draws a paper scene for the hook and for every line without a photo; lines with a photo get the photo in a paper frame with its caption and credit (no OpenAI cost). The videos use these pictures." : "OpenAI draws the breed as paper cut-outs (sitting, waving, side view, happy) and one paper prop for the first facts of each approved video. The videos use these pictures."}</p>
     {!status.images && <p className="error small">OpenAI images are not set up (OPENAI_API_KEY).</p>}
     {art.length > 0 && <div className="breed-art-grid">{[...poses, ...props].map(tile)}</div>}
     <button type="button" className={art.length ? "" : "primary"} disabled={working || !status.images} onClick={onMake}>{art.length ? "Add art for newly approved videos" : "Make paper art"}</button>
@@ -57,13 +58,18 @@ function ScriptVideo({ clip, artReady, working, onMake }: Readonly<{ clip: any; 
   </div>;
 }
 
-function ScriptCard({ script, index, byId, products, working, onApprove, video }: Readonly<{ script: any; index: number; byId: Map<string, any>; products: readonly any[]; working: boolean; onApprove: () => void; video?: ReactNode }>) {
+/** A place line's photo: a small preview, its caption, and where it comes from with its licence. */
+function LinePhoto({ photo, caption }: Readonly<{ photo: any; caption: string }>) {
+  return <span className="breed-photo"><a href={photo.pageUrl} target="_blank" rel="noreferrer"><img src={photo.imageUrl} alt={caption} loading="lazy" /></a><span className="muted small">{caption} · {photo.author} · {photo.licence}</span></span>;
+}
+
+function ScriptCard({ script, index, byId, products, photos, working, onApprove, video }: Readonly<{ script: any; index: number; byId: Map<string, any>; products: readonly any[]; photos: Map<string, any>; working: boolean; onApprove: () => void; video?: ReactNode }>) {
   const product = products.find((entry) => entry.id === script.productId);
   return <section className={`card breed-script${script.approvedAt ? " approved" : ""}`}>
     <h3>Video {index + 1}: {script.angle} <span className="muted small">about {Math.round(script.seconds)} s · {script.words} words</span></h3>
     <ol>
       <li className="breed-hook"><b>Hook</b> {script.hook}</li>
-      {script.beats.map((beat: any) => <li key={beat.text}>{beat.text}<span className="breed-cite">{beat.factIds.filter((id: string) => byId.has(id)).map((id: string) => <a key={id} href={`#fact-${id}`} title={byId.get(id).fact}>{id}</a>)}</span></li>)}
+      {script.beats.map((beat: any) => <li key={beat.text}>{beat.text}<span className="breed-cite">{beat.factIds.filter((id: string) => byId.has(id)).map((id: string) => <a key={id} href={`#fact-${id}`} title={byId.get(id).fact}>{id}</a>)}</span>{beat.photo && photos.has(beat.photo) && <LinePhoto photo={photos.get(beat.photo)} caption={beat.photoCaption} />}</li>)}
       <li className="breed-hook"><b>Ending</b> {script.ending}{product && <span className="breed-product"> → {product.name}</span>}</li>
     </ol>
     {script.dropped.length > 0 && <p className="muted small">Left out (fact not confirmed by two websites, or used in another video): {script.dropped.join(" · ")}</p>}
@@ -79,13 +85,16 @@ function FactSheet({ item, products, working, onApprove, onAgain, papercut }: Re
   const facts: any[] = sheet.facts;
   const byId = new Map(facts.map((fact) => [fact.id, fact]));
   const anyApproved = sheet.scripts.some((script: any) => script.approvedAt);
-  const posesReady = ["pose:sit", "pose:wave", "pose:side", "pose:happy"].every((key) => papercut.art.some((art) => art.key === key && art.status === "READY"));
+  const place = item.species === "PLACE";
+  const photos = new Map(((sheet.photos ?? []) as any[]).map((photo) => [photo.id, photo]));
+  const posesReady = place ? papercut.art.some((art) => art.status === "READY") : ["pose:sit", "pose:wave", "pose:side", "pose:happy"].every((key) => papercut.art.some((art) => art.key === key && art.status === "READY"));
+  const busy = (index: number) => papercut.art.some((art) => (art.key.startsWith(`prop:${index}:`) || art.key.startsWith(`photo:${index}:`)) && (art.status === "PENDING" || art.status === "RUNNING"));
   const again = () => { if (window.confirm(`Research ${item.breed} again? This is a new paid Claude run and replaces these facts and scripts${anyApproved ? ", including the approvals" : ""}.`)) onAgain(); };
   return <div className="breed-sheet">
-    <div className="breed-scripts">{sheet.scripts.map((script: any, index: number) => <ScriptCard key={script.angle + index} script={script} index={index} byId={byId} products={products} working={working} onApprove={() => onApprove(index)}
-      video={<ScriptVideo clip={papercut.clips.find((clip) => clip.scriptIndex === index)} artReady={posesReady && !papercut.art.some((art) => art.key.startsWith(`prop:${index}:`) && (art.status === "PENDING" || art.status === "RUNNING"))} working={working} onMake={() => papercut.onMakeVideo(index)} />} />)}</div>
+    <div className="breed-scripts">{sheet.scripts.map((script: any, index: number) => <ScriptCard key={script.angle + index} script={script} index={index} byId={byId} products={products} photos={photos} working={working} onApprove={() => onApprove(index)}
+      video={<ScriptVideo clip={papercut.clips.find((clip) => clip.scriptIndex === index)} artReady={posesReady && !busy(index)} working={working} onMake={() => papercut.onMakeVideo(index)} />} />)}</div>
     {sheet.skippedScripts.length > 0 && <p className="muted small">Not enough checked facts for: {sheet.skippedScripts.map((skipped: any) => `${skipped.angle} (${skipped.reason})`).join(" · ")}</p>}
-    {anyApproved && <PaperArt art={papercut.art} status={papercut.status} working={working} onMake={papercut.onMakeArt} onRedo={papercut.onRedoArt} />}
+    {anyApproved && <PaperArt art={papercut.art} status={papercut.status} working={working} place={place} onMake={papercut.onMakeArt} onRedo={papercut.onRedoArt} />}
     <div className="winner-actions"><button type="button" disabled={working} onClick={again}>Research again</button></div>
     <section className="card">
       <h3>Facts ({facts.filter((fact) => fact.status === "VERIFIED").length} checked of {facts.length}) · {sheet.sourcesSeen} pages found</h3>
@@ -211,7 +220,7 @@ export function BreedVideosPage({ sidebar, products, isOwner }: Readonly<{ sideb
     `${plural(result.added, "breed")} added to the list.${result.existing.length ? ` Already there: ${result.existing.join(", ")}.` : ""}${result.invalid.length ? ` Not a breed name: ${result.invalid.join(", ")}.` : ""}`)
     .then((result) => { if (result) setListText(""); });
   const row = (item: any) => <li key={item.id}><button type="button" className={current?.id === item.id ? "nav-active" : ""} onClick={() => setSelected(item.id)}>
-    <b>{item.breed}</b><span className={`breed-state s-${item.status.toLowerCase()}`}>{item.species === "DOG" ? "Dog" : "Cat"} · {STATUS_LABEL[item.status]}{item.scheduledWeek ? ` · ${item.scheduledWeek}` : ""}</span></button></li>;
+    <b>{item.breed}</b><span className={`breed-state s-${item.status.toLowerCase()}`}>{KIND_LABEL[item.species] ?? item.species} · {STATUS_LABEL[item.status]}{item.scheduledWeek ? ` · ${item.scheduledWeek}` : ""}</span></button></li>;
 
   return <main className="app-shell">{sidebar}<aside className="project-browser winner-library research-filters">
     <div className="project-browser-header"><h2>Breed videos</h2></div>
@@ -219,16 +228,16 @@ export function BreedVideosPage({ sidebar, products, isOwner }: Readonly<{ sideb
     {data && <WeeklyPlan data={data} isOwner={isOwner} working={working} onSave={(schedule) => void run(() => api("/api/breed-videos/schedule", "PUT", schedule), (result) => (result.enabled ? `Weekly plan on: ${plural(result.perWeek, "breed")} a week.` : "Weekly plan paused."))} />}
     {data && <Autopilot items={items} isOwner={isOwner} onChanged={load} />}
     {data && !data.claude && <p className="error small">Claude is not set up (ANTHROPIC_API_KEY).</p>}
-    <label>Animal<select value={species} onChange={(event) => setSpecies(event.target.value)}><option value="DOG">Dog</option><option value="CAT">Cat</option></select></label>
+    <label>Kind<select value={species} onChange={(event) => setSpecies(event.target.value)}><option value="DOG">Dog</option><option value="CAT">Cat</option><option value="PLACE">Place (history video)</option></select></label>
     <form className="breed-form" onSubmit={(event) => { event.preventDefault(); addOne(); }}>
-      <label>One breed, researched now<input value={breed} maxLength={80} placeholder="French Bulldog" onChange={(event) => setBreed(event.target.value)} /></label>
+      <label>{species === "PLACE" ? "One place, researched now" : "One breed, researched now"}<input value={breed} maxLength={80} placeholder={species === "PLACE" ? "Sở Dầu, Hải Phòng" : "French Bulldog"} onChange={(event) => setBreed(event.target.value)} /></label>
       <button type="submit" className="primary" disabled={working || !breed.trim() || !data?.claude}>Research now</button>
       <p className="muted small">One paid Claude run with web search (usually under $1).</p>
     </form>
-    <details className="breed-form"><summary>Add a list of breeds</summary>
+    {species !== "PLACE" && <details className="breed-form"><summary>Add a list of breeds</summary>
       <label>One breed per line. They wait for the weekly plan; nothing is paid yet.<textarea rows={8} value={listText} onChange={(event) => setListText(event.target.value)} placeholder={"Beagle\nBorder Collie\nPug"} /></label>
       <button type="button" disabled={working || !listText.trim()} onClick={addList}>Add to the list</button>
-    </details>
+    </details>}
     {researched.length > 0 && <><h4 className="breed-group">Researched</h4><ul className="breed-list">{researched.map(row)}</ul></>}
     {queued.length > 0 && <details className="breed-queue"><summary>On the list ({queued.length})</summary><ul className="breed-list">{queued.map(row)}</ul></details>}
   </aside><section className="workspace workspace-static winner-workspace"><div className="workspace-panel">

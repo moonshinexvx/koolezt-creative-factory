@@ -1389,14 +1389,35 @@ export interface AdResearchRepository {
 }
 
 /** Breed fact videos: what the Marketing Agent found about one breed, checked against its sources. */
-export type BreedSpecies = "DOG" | "CAT";
+/** PLACE: a town, ward or landmark told through its history (place videos); never sent to Publisher by the autopilot. */
+export type BreedSpecies = "DOG" | "CAT" | "PLACE";
 export const BREED_FACT_TOPICS = ["ORIGIN", "HISTORY", "SIZE", "LIFESPAN", "COAT", "TEMPERAMENT", "CARE", "HEALTH", "FUN_FACT"] as const;
-export type BreedFactTopic = (typeof BREED_FACT_TOPICS)[number];
+/** The topics of a place: its name, its history, war years, rebuilding, today, and surprising facts. */
+export const PLACE_FACT_TOPICS = ["NAME", "HISTORY", "WAR", "REBUILD", "TODAY", "FUN_FACT"] as const;
+export type BreedFactTopic = (typeof BREED_FACT_TOPICS)[number] | (typeof PLACE_FACT_TOPICS)[number];
+/**
+ * A free-licence photo of a place (Wikimedia Commons: public domain, CC0, CC BY or CC BY-SA), its licence read from
+ * Commons itself. The video shows it in a paper frame with its caption and credit.
+ */
+export type PlacePhoto = Readonly<{
+  id: string;
+  /** The Commons file name, e.g. "File:USN 1122322.jpg". */
+  title: string;
+  pageUrl: string;
+  imageUrl: string;
+  licence: string;
+  author: string;
+  date: string;
+  description: string;
+  /** "U.S. Navy · Public domain · Wikimedia Commons": shown under the photo in the video. */
+  credit: string;
+}>;
 /** VERIFIED: two sources on different websites agree. Anything else never reaches a script. */
 export type BreedFactStatus = "VERIFIED" | "ONE_SOURCE" | "CONFLICT";
 export type BreedSource = Readonly<{ url: string; title: string }>;
 export type BreedFact = Readonly<{ id: string; topic: BreedFactTopic; fact: string; sources: readonly BreedSource[]; status: BreedFactStatus; note?: string }>;
-export type BreedScriptBeat = Readonly<{ text: string; factIds: readonly string[] }>;
+/** photo / photoCaption: a place video line shown with a free-licence photo and its caption (year and place). */
+export type BreedScriptBeat = Readonly<{ text: string; factIds: readonly string[]; photo?: string; photoCaption?: string }>;
 /** One 15-second video about the breed; a breed gets three, each on different facts. */
 export type BreedScript = Readonly<{
   /** What this video is about, e.g. "Where they come from". */
@@ -1422,11 +1443,15 @@ export type BreedFactSheet = Readonly<{
   skippedScripts: readonly Readonly<{ angle: string; reason: string }>[];
   /** Every page the agent actually opened or found in a search. */
   sourcesSeen: number;
+  /** Place videos: the free-licence photos the scripts use. */
+  photos?: readonly PlacePhoto[];
 }>;
 /** What Claude hands back before the checks: every claim with the pages it came from. */
 export type BreedResearchDraft = Readonly<{
   facts: readonly Readonly<{ id: string; topic: BreedFactTopic; fact: string; sourceUrls: readonly string[]; agreement: "AGREE" | "DISAGREE" | "ONE_SOURCE"; note?: string }>[];
   scripts: readonly Readonly<{ angle: string; hook: string; beats: readonly BreedScriptBeat[]; ending: string; productId?: string }>[];
+  /** Place videos: the free-licence photos the scripts could use (found by the server, licences checked). */
+  photos?: readonly PlacePhoto[];
 }>;
 export type BreedResearchUsage = Readonly<{ model: string; inputTokens: number; outputTokens: number; cacheReadTokens: number; webSearches: number; webFetches: number }>;
 /** QUEUED: on the list for a later week. PENDING: waiting for the worker. APPROVED: every script approved. */

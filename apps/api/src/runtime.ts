@@ -7,8 +7,9 @@ import { DomainError } from "@koolezt/domain";
 import { DesktopCompositionProvider, PostgresAdResearchStore, PostgresBreedArtStore, PostgresBreedAutopilotStore, PostgresBreedClipStore, PostgresBreedVideoStore, PostgresCreativeDnaStore, PostgresWinnerJobStore, PostgresWinnerVideoStore, PostgresCreativeStrategyStore, PostgresDesktopRenderJobStore, PostgresDurableMediaAssetCatalog, PostgresPlanRenderJobStore, PostgresExternalMediaStagingStore, PostgresFactoryRepository, PostgresMediaAssetCatalog, PostgresRenderWorkerIdentityStore, PostgresProjectArchiveStore, PostgresVariantCreativePackageStore, PostgresVariantFactoryStore, createPostgresPool } from "@koolezt/infrastructure";
 import { CloudflareAccessVerifier } from "./browser-auth.js";
 import { PlanVideoRenderer, DurableReadyPublisher, FakeExternalMediaDeliveryProvider, FfmpegCreativeDnaPreprocessor, FfprobeMediaInspector, HybridDurableMediaStore, InlineCompositionOutputIngestor, LocalReadyPublisher, LocalStorageProvider, S3DurableMediaStore, S3ExternalMediaDeliveryProvider, StorageBackedMediaInspector } from "@koolezt/media";
-import { ClaudeAdResearchAnalyst, ClaudeBreedResearcher, ClaudeCreativeProvider, GoogleSheetsReader, CreatomateCompositionProvider, HttpMetaAdsGateway, OpenAIAudioTranscriber, CreatomateOutputIngestor, ElevenLabsVoiceProvider, FakeCompositionProvider, OpenAISceneImageProvider, FakeCreativeProvider, FakeVideoGenerationProvider, FakeVoiceProvider, HttpCreatomateTransport, HttpKlingTransport, HttpSeedanceTransport, KlingOutputIngestor, KlingVideoGenerationProvider, OpenAICreativeProvider, OpenAIVoiceProvider, OPENAI_VOICE_DEFAULT_STYLE, RoutedVideoOutputIngestor, SeedanceOutputIngestor, SeedanceVideoGenerationProvider, UnavailableCompositionProvider, UnavailableVideoGenerationProvider } from "@koolezt/providers";
+import { ClaudeAdResearchAnalyst, ClaudeBreedResearcher, ClaudeCreativeProvider, CommonsPhotoFinder, GoogleSheetsReader, CreatomateCompositionProvider, HttpMetaAdsGateway, OpenAIAudioTranscriber, CreatomateOutputIngestor, ElevenLabsVoiceProvider, FakeCompositionProvider, OpenAISceneImageProvider, FakeCreativeProvider, FakeVideoGenerationProvider, FakeVoiceProvider, HttpCreatomateTransport, HttpKlingTransport, HttpSeedanceTransport, KlingOutputIngestor, KlingVideoGenerationProvider, OpenAICreativeProvider, OpenAIVoiceProvider, OPENAI_VOICE_DEFAULT_STYLE, RoutedVideoOutputIngestor, SeedanceOutputIngestor, SeedanceVideoGenerationProvider, UnavailableCompositionProvider, UnavailableVideoGenerationProvider } from "@koolezt/providers";
 import type { ClaudeEffort } from "@koolezt/providers";
+import { placePhotoFramer } from "./place-photo-frame.js";
 
 export function createRuntime(env = process.env) {
   const databaseUrl = env.DATABASE_URL;
@@ -202,9 +203,10 @@ export function createRuntime(env = process.env) {
   });
   // Breed fact videos: the Marketing Agent researches a breed with Claude and web search, one paid run per click.
   const breedStore = new PostgresBreedVideoStore(pool);
+  const placePhotos = new CommonsPhotoFinder();
   const breedVideos = new BreedVideoService({
     store: breedStore, products: () => service.listProducts(),
-    ...(env.ANTHROPIC_API_KEY ? { researcher: new ClaudeBreedResearcher({ apiKey: env.ANTHROPIC_API_KEY, model: env.CLAUDE_BREED_MODEL ?? "claude-opus-5-5", effort: claudeEffort("CLAUDE_BREED_EFFORT", "medium") }) } : {})
+    ...(env.ANTHROPIC_API_KEY ? { researcher: new ClaudeBreedResearcher({ apiKey: env.ANTHROPIC_API_KEY, model: env.CLAUDE_BREED_MODEL ?? "claude-opus-5-5", effort: claudeEffort("CLAUDE_BREED_EFFORT", "medium"), photos: placePhotos }) } : {})
   });
   // Creator Agent for breed videos: paper art from OpenAI images (PNG, so the page can cut it out cleanly), the voice
   // from the real voice provider, and the video recorded by a PC render worker. Every paid call starts from a click.
@@ -215,6 +217,8 @@ export function createRuntime(env = process.env) {
     ...(env.OPENAI_API_KEY ? { images: new OpenAISceneImageProvider({ apiKey: env.OPENAI_API_KEY, model: env.OPENAI_BREED_IMAGE_MODEL ?? env.OPENAI_IMAGE_MODEL ?? OPENAI_IMAGE_DEFAULT_MODEL, quality: env.OPENAI_BREED_IMAGE_QUALITY ?? "low", size: env.OPENAI_BREED_IMAGE_SIZE ?? env.OPENAI_IMAGE_SIZE ?? "720x1280", outputFormat: "png" }) } : {}),
     ...(env.VOICE_PROVIDER === "openai" || env.VOICE_PROVIDER === "elevenlabs" ? { voice: voiceProvider, voiceProfileId: env.BREED_VOICE_NAME ?? env.OPENAI_VOICE_NAME ?? "marin" } : {}),
     probe: (path) => winnerRenderer.probe(path), musicRoot: resolve(env.MUSIC_ROOT ?? "var/music"),
+    // place videos: free-licence photos from Wikimedia Commons, framed with their caption and credit by FFmpeg
+    photos: placePhotos, framePhoto: placePhotoFramer({ ffmpegPath: env.FFMPEG_PATH ?? "ffmpeg", ...(env.PLACE_FRAME_FONT_DIR ? { fontDir: env.PLACE_FRAME_FONT_DIR } : {}) }),
     propsPerScript: Math.max(0, Math.min(6, Number(env.BREED_ART_PROPS_PER_SCRIPT ?? "2")))
   });
   const publisher = env.PUBLISHER_INTAKE_KEY ? new PublisherClient({ url: env.PUBLISHER_URL ?? "http://127.0.0.1:3300", key: env.PUBLISHER_INTAKE_KEY }) : undefined;

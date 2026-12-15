@@ -213,7 +213,7 @@ export function buildServer(runtime: Runtime = createRuntime()) {
   });
   // Breed fact videos: the breed list, the weekly plan, research (paid, one run per click or per planned week) and script approval.
   const breedId = (request: FastifyRequest) => z.string().uuid().parse((request.params as { id: string }).id);
-  const species = z.enum(["DOG", "CAT"]);
+  const species = z.enum(["DOG", "CAT", "PLACE"]);
   app.get("/api/breed-videos", async () => {
     const items = await runtime.breedVideos.list();
     return { ...(await runtime.breedVideos.status()), items, papercut: { ...runtime.breedPapercut.status(), ...(await runtime.breedPapercut.view(items.map((item) => item.id))) } };
@@ -264,7 +264,7 @@ export function buildServer(runtime: Runtime = createRuntime()) {
     const clip = await runtime.breedClips.get(breedId(request));
     if (clip.status !== "READY" || !clip.outputAssetId) throw new DomainError("BREED_CLIP_NOT_READY", "This video is not ready yet.");
     const breed = await runtime.breedVideos.get(clip.breedVideoId);
-    const filename = `${breed.breed.replace(/[^A-Za-z0-9 -]/g, "").trim().replace(/\s+/g, "-").slice(0, 60) || "breed"}-${clip.scriptIndex + 1}.mp4`;
+    const filename = `${breed.breed.normalize("NFD").replace(/[đĐ]/g, "d").replace(/[^A-Za-z0-9 -]/g, "").trim().replace(/\s+/g, "-").slice(0, 60) || "breed"}-${clip.scriptIndex + 1}.mp4`;
     const asset = await runtime.storage.getAsset(clip.outputAssetId);
     if (asset.storageProvider === "s3" && runtime.durableMediaStore) return reply.redirect((await runtime.durableMediaStore.getDownloadReference(asset.id, { downloadFilename: filename })).url);
     return reply.header("Content-Type", "video/mp4").header("Content-Disposition", `attachment; filename="${filename}"`).send(Buffer.from(await runtime.storage.read(asset.storageKey)));

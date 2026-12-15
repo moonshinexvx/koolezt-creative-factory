@@ -61,7 +61,7 @@ export class PostgresBreedVideoStore implements BreedVideoRepository {
       await client.query("SELECT pg_advisory_xact_lock(hashtext('breed_videos_weekly'))");
       const done = Number((await client.query("SELECT count(*) AS n FROM breed_videos WHERE scheduled_week=$1", [week])).rows[0].n);
       const q = done >= perWeek ? { rowCount: 0 } : await client.query(`UPDATE breed_videos SET status='PENDING',scheduled_week=$1,updated_at=$2
-        WHERE id IN (SELECT id FROM breed_videos WHERE status='QUEUED' ORDER BY position LIMIT $3 FOR UPDATE)`, [week, timestamp, perWeek - done]);
+        WHERE id IN (SELECT id FROM breed_videos WHERE status='QUEUED' AND species<>'PLACE' ORDER BY position LIMIT $3 FOR UPDATE)`, [week, timestamp, perWeek - done]);
       await client.query("COMMIT");
       return q.rowCount ?? 0;
     } catch (error) {
@@ -132,7 +132,7 @@ export class InMemoryBreedVideoStore implements BreedVideoRepository {
   }
   async startWeekly(week: string, perWeek: number, timestamp: string) {
     const done = [...this.items.values()].filter((item) => item.scheduledWeek === week).length;
-    const next = this.sorted().filter((item) => item.status === "QUEUED").slice(0, Math.max(0, perWeek - done));
+    const next = this.sorted().filter((item) => item.status === "QUEUED" && item.species !== "PLACE").slice(0, Math.max(0, perWeek - done));
     for (const item of next) this.put({ ...item, status: "PENDING", scheduledWeek: week, updatedAt: timestamp });
     return next.length;
   }

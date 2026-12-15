@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { BREED_FACT_TOPICS, DomainError } from "@koolezt/domain";
-import type { BreedResearchDraft, BreedResearchUsage, BreedSource, BreedSpecies } from "@koolezt/domain";
+import { BREED_FACT_TOPICS, DomainError, PLACE_FACT_TOPICS } from "@koolezt/domain";
+import type { BreedResearchDraft, BreedResearchUsage, BreedSource, BreedSpecies, PlacePhoto } from "@koolezt/domain";
 import { schemaViolation, toClaudeSchema, type ClaudeEffort } from "./claude-creative.js";
 import { TRUTH_RULES } from "./creative-contract.js";
 
@@ -12,6 +12,8 @@ export class BreedResearchError extends DomainError {
 }
 
 const animal = (species: BreedSpecies) => (species === "DOG" ? "dog" : "cat");
+/** Finds free-licence photos for a place (Wikimedia Commons); see CommonsPhotoFinder. */
+export type PlacePhotoFinder = Readonly<{ find(terms: readonly string[]): Promise<readonly PlacePhoto[]> }>;
 const MAX_SOURCES = 60;
 const MAX_NOTES = 40_000;
 const MAX_PAUSES = 3;
@@ -32,18 +34,42 @@ Three scripts, one video each, about 15 seconds (35 spoken words) each. Together
 - ending: at most 10 words, inviting a comment or a follow. Only when a Koolezt product clearly suits owners of this breed, point to it softly and give its productId; otherwise productId is "none".
 ${TRUTH_RULES} The product list is the only source of facts about Koolezt products; breed facts come only from the notes.`;
 
+export const PLACE_RESEARCH_SYSTEM = `You are the Marketing Agent of Koolezt's place videos. You research the history of one place (a town, ward, district or landmark) for three short history videos that people from there will share, so every fact must be right and there must be enough of them for three videos.
+Use web_search and web_fetch. Good sources: government and city pages, official histories, museums and archives, encyclopedias, established newspapers and academic pages. Search in the local language as well as English. Blogs and forums only give leads: confirm the fact on a good source.
+Cover these topics: where the name comes from, early history, wars and hard times, rebuilding, the place today (including any recent change of name or boundaries, such as a merger), and surprising facts. Confirm each claim on two different websites where you can.
+Write notes in your own words, topic by topic, and after each claim the URL of every page that states it. Write numbers and dates exactly as each page gives them. Where pages disagree, say so and give each version with its URL. Never fill a gap from memory.
+War and politics: state what happened, when and who did it, in neutral words, without praise, blame or graphic detail.
+End the notes with one line that starts "COMMONS SEARCH:" followed by up to 6 short English search terms separated by " | " for finding free old photos of this place and its history on Wikimedia Commons (the city's English spelling, events with their years, landmarks, operations), for example "COMMONS SEARCH: Haiphong 1967 | Haiphong harbor | Operation End Sweep".`;
+
+export const PLACE_SHEET_SYSTEM = `You turn the Marketing Agent's research notes on one place into a fact sheet and three short history video scripts (about 15 to 20 seconds each), in English.
+Facts: 12 to 20 facts across the topics, each one short sentence in your own words, with an id f1, f2, ... For sourceUrls give only pages from the list whose notes support that fact.
+agreement: AGREE only when pages on two different websites state the same thing (numbers and dates must match); DISAGREE when the pages conflict (give each version in note); ONE_SOURCE otherwise. Never mark AGREE on hope: a later check rejects it.
+Three scripts, each with its own angle (for example the name, the war years, the place today), in time order where it helps, never repeating a fact another script uses.
+- angle: what this video is about, in a few words;
+- hook: a question or tease that stops the scroll, at most 10 words, with no fact claims beyond the place's name;
+- beats: 3 or 4 lines, one fact each, at most 16 words, and factIds lists the AGREE facts the line uses; never use a DISAGREE or ONE_SOURCE fact, and never a fact another script uses. Write place names with their accents as the pages do;
+- photo: the id of one photo from the photo list that truly shows what the line talks about (this place or its city, at that time or that event), judged only from the photo's description and date; otherwise "none". Never let a photo suggest it shows something it does not. Each photo at most once in all three scripts;
+- photoCaption: when a photo is chosen, the place and year from that photo's own description and date, at most 50 characters (for example "Hải Phòng port from the air, 1967"); otherwise an empty string;
+- ending: at most 10 words, inviting a comment or a follow; productId is always "none".
+War and politics: neutral words, no praise or blame, no graphic detail. Never invent facts, quotes or numbers: facts come only from the notes.`;
+
 const text = (description: string, maxLength: number) => ({ type: "string", description: `${description}. At most ${maxLength} characters.`, maxLength });
-const scriptSchema = (productIds: readonly string[]) => ({
+const scriptSchema = (productIds: readonly string[], photoIds?: readonly string[]) => ({
   type: "object", additionalProperties: false, required: ["angle", "hook", "beats", "ending", "productId"],
   properties: {
     angle: text("What this video is about, a few words", 60),
     hook: text("At most 10 words, no fact claims", 80),
-    beats: { type: "array", minItems: 3, maxItems: 4, description: "3 or 4 lines", items: { type: "object", additionalProperties: false, required: ["text", "factIds"], properties: { text: text("One fact, at most 12 words", 100), factIds: { type: "array", minItems: 1, maxItems: 3, items: { type: "string" } } } } },
+    beats: {
+      type: "array", minItems: 3, maxItems: 4, description: "3 or 4 lines",
+      items: photoIds
+        ? { type: "object", additionalProperties: false, required: ["text", "factIds", "photo", "photoCaption"], properties: { text: text("One fact, at most 16 words", 130), factIds: { type: "array", minItems: 1, maxItems: 3, items: { type: "string" } }, photo: { type: "string", enum: [...photoIds, "none"] }, photoCaption: text("Place and year from the photo's description and date, or empty", 60) } }
+        : { type: "object", additionalProperties: false, required: ["text", "factIds"], properties: { text: text("One fact, at most 12 words", 100), factIds: { type: "array", minItems: 1, maxItems: 3, items: { type: "string" } } } }
+    },
     ending: text("At most 10 words", 90),
     productId: { type: "string", enum: [...productIds, "none"] }
   }
 });
-export const breedSheetSchema = (sourceUrls: readonly string[], productIds: readonly string[]) => ({
+export const breedSheetSchema = (sourceUrls: readonly string[], productIds: readonly string[], place?: Readonly<{ photoIds: readonly string[] }>) => ({
   type: "object", additionalProperties: false, required: ["facts", "scripts"],
   properties: {
     facts: {
@@ -51,14 +77,14 @@ export const breedSheetSchema = (sourceUrls: readonly string[], productIds: read
       items: {
         type: "object", additionalProperties: false, required: ["id", "topic", "fact", "sourceUrls", "agreement", "note"],
         properties: {
-          id: text("f1, f2, ...", 6), topic: { type: "string", enum: [...BREED_FACT_TOPICS] }, fact: text("One short sentence in your own words", 200),
+          id: text("f1, f2, ...", 6), topic: { type: "string", enum: [...(place ? PLACE_FACT_TOPICS : BREED_FACT_TOPICS)] }, fact: text("One short sentence in your own words", 200),
           sourceUrls: { type: "array", minItems: 1, maxItems: 4, description: "Pages that support it (1 to 4)", items: { type: "string", enum: [...sourceUrls] } },
           agreement: { type: "string", enum: ["AGREE", "DISAGREE", "ONE_SOURCE"] },
           note: text("For DISAGREE each version and where; otherwise an empty string", 240)
         }
       }
     },
-    scripts: { type: "array", minItems: 3, maxItems: 3, description: "Exactly 3 scripts, each on different facts", items: scriptSchema(productIds) }
+    scripts: { type: "array", minItems: 3, maxItems: 3, description: "Exactly 3 scripts, each on different facts", items: scriptSchema(productIds, place?.photoIds) }
   }
 });
 
@@ -71,6 +97,12 @@ const addUsage = (total: Usage, usage: Anthropic.Usage | undefined) => {
   total.webSearches += usage.server_tool_use?.web_search_requests ?? 0;
   total.webFetches += usage.server_tool_use?.web_fetch_requests ?? 0;
 };
+
+/** The Commons search terms from the notes' last "COMMONS SEARCH:" line (at most 6, each at most 60 characters). */
+export function commonsSearchTerms(notes: string): string[] {
+  const line = [...notes.matchAll(/COMMONS SEARCH:\s*(.+)/gi)].at(-1)?.[1] ?? "";
+  return [...new Set(line.split("|").map((term) => term.replace(/["*`]/g, "").trim()).filter((term) => term.length >= 3 && term.length <= 60))].slice(0, 6);
+}
 
 /** Every page the research really found: search results and fetched pages, never a URL Claude only wrote. */
 export function breedSourcesOf(content: readonly Anthropic.ContentBlock[]): BreedSource[] {
@@ -89,7 +121,7 @@ export function breedSourcesOf(content: readonly Anthropic.ContentBlock[]): Bree
  */
 export class ClaudeBreedResearcher {
   private readonly client: Anthropic;
-  constructor(private readonly config: Readonly<{ apiKey: string; model: string; effort?: ClaudeEffort; maxSearches?: number; maxFetches?: number; timeoutMs?: number }>, client?: Anthropic) {
+  constructor(private readonly config: Readonly<{ apiKey: string; model: string; effort?: ClaudeEffort; maxSearches?: number; maxFetches?: number; timeoutMs?: number; photos?: PlacePhotoFinder }>, client?: Anthropic) {
     if (!config.apiKey) throw new DomainError("CLAUDE_CONFIGURATION_MISSING", "ANTHROPIC_API_KEY is required for breed research.");
     this.client = client ?? new Anthropic({ apiKey: config.apiKey, maxRetries: 0 });
   }
@@ -102,12 +134,13 @@ export class ClaudeBreedResearcher {
     const fail = (code: string, message: string) => new BreedResearchError(code, message, usage());
     const timeout = this.config.timeoutMs ?? 600_000;
 
-    const messages: Anthropic.MessageParam[] = [{ role: "user", content: `Research the ${input.breed} (${animal(input.species)} breed) for three short fact videos.` }];
+    const place = input.species === "PLACE";
+    const messages: Anthropic.MessageParam[] = [{ role: "user", content: place ? `Research the history of ${input.breed} for three short history videos.` : `Research the ${input.breed} (${animal(input.species)} breed) for three short fact videos.` }];
     const content: Anthropic.ContentBlock[] = [];
     let message: Anthropic.Message;
     for (let pause = 0; ; pause++) {
       message = await this.client.messages.create({
-        model: this.config.model, max_tokens: 16_000, system: BREED_RESEARCH_SYSTEM, messages,
+        model: this.config.model, max_tokens: 16_000, system: place ? PLACE_RESEARCH_SYSTEM : BREED_RESEARCH_SYSTEM, messages,
         tools: [
           { type: "web_search_20260318", name: "web_search", max_uses: this.config.maxSearches ?? 10, allowed_callers: ["direct"] },
           { type: "web_fetch_20260318", name: "web_fetch", max_uses: this.config.maxFetches ?? 8, max_content_tokens: 12_000, allowed_callers: ["direct"] }
@@ -126,11 +159,15 @@ export class ClaudeBreedResearcher {
     const notes = content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n").trim().slice(0, MAX_NOTES);
     if (sources.length < 2 || !notes) throw fail("BREED_SOURCES_MISSING", "The web search found too few pages about this breed.");
 
-    const products = input.products.slice(0, 40);
-    const schema = breedSheetSchema(sources.map((source) => source.url), products.map((product) => product.id));
+    // Place videos: free-licence photos found from the agent's search terms (not a paid call; none found is fine).
+    const photos = place && this.config.photos ? await this.config.photos.find(commonsSearchTerms(notes)).catch(() => []) : [];
+    const products = place ? [] : input.products.slice(0, 40);
+    const schema = breedSheetSchema(sources.map((source) => source.url), products.map((product) => product.id), place ? { photoIds: photos.map((photo) => photo.id) } : undefined);
     const sheet = await this.client.messages.create({
-      model: this.config.model, max_tokens: 16_000, system: BREED_SHEET_SYSTEM,
-      messages: [{ role: "user", content: JSON.stringify({ breed: input.breed, species: animal(input.species), notes, sources, kooleztProducts: products.map((product) => ({ id: product.id, name: product.name, facts: product.description.slice(0, 400) })) }) }],
+      model: this.config.model, max_tokens: 16_000, system: place ? PLACE_SHEET_SYSTEM : BREED_SHEET_SYSTEM,
+      messages: [{ role: "user", content: JSON.stringify(place
+        ? { place: input.breed, notes, sources, photos: photos.map((photo) => ({ id: photo.id, description: photo.description, date: photo.date, file: photo.title })) }
+        : { breed: input.breed, species: animal(input.species), notes, sources, kooleztProducts: products.map((product) => ({ id: product.id, name: product.name, facts: product.description.slice(0, 400) })) }) }],
       output_config: { effort: "low", format: { type: "json_schema" as const, schema: toClaudeSchema(schema) } }
     }, { timeout: 180_000 }).catch((error: unknown) => { throw fail("BREED_RESEARCH_FAILED", `Claude could not write the fact sheet: ${error instanceof Error ? error.message.slice(0, 200) : "unknown error"}`); });
     addUsage(total, sheet.usage);
@@ -143,10 +180,14 @@ export class ClaudeBreedResearcher {
     if (parsed && typeof parsed === "object" && Array.isArray((parsed as { scripts?: unknown }).scripts)) (parsed as { scripts: unknown[] }).scripts = (parsed as { scripts: unknown[] }).scripts.slice(0, 3);
     const violation = schemaViolation(parsed, schema);
     if (violation) throw fail("BREED_RESEARCH_INVALID", `Claude's fact sheet was outside the allowed format: ${violation}.`);
-    const raw = parsed as { facts: { id: string; topic: BreedResearchDraft["facts"][number]["topic"]; fact: string; sourceUrls: string[]; agreement: "AGREE" | "DISAGREE" | "ONE_SOURCE"; note: string }[]; scripts: { angle: string; hook: string; beats: { text: string; factIds: string[] }[]; ending: string; productId: string }[] };
+    const raw = parsed as { facts: { id: string; topic: BreedResearchDraft["facts"][number]["topic"]; fact: string; sourceUrls: string[]; agreement: "AGREE" | "DISAGREE" | "ONE_SOURCE"; note: string }[]; scripts: { angle: string; hook: string; beats: { text: string; factIds: string[]; photo?: string; photoCaption?: string }[]; ending: string; productId: string }[] };
     const draft: BreedResearchDraft = {
       facts: raw.facts.map(({ note, ...fact }) => ({ ...fact, ...(note.trim() ? { note } : {}) })),
-      scripts: raw.scripts.map(({ productId, ...script }) => ({ ...script, ...(productId !== "none" ? { productId } : {}) }))
+      scripts: raw.scripts.map(({ productId, beats, ...script }) => ({
+        ...script, ...(productId !== "none" ? { productId } : {}),
+        beats: beats.map(({ photo, photoCaption, ...beat }) => ({ ...beat, ...(photo && photo !== "none" && photoCaption?.trim() ? { photo, photoCaption: photoCaption.trim() } : {}) }))
+      })),
+      ...(place ? { photos } : {})
     };
     return { draft, sources, usage: usage() };
   }

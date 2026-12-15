@@ -15,9 +15,13 @@ export const BREED_MIN_BEATS = 2;
 export const BREED_SCRIPTS_PER_BREED = 3;
 export const BREED_LIST_LIMIT = 300;
 
-/** "French  Bulldog " to "French Bulldog"; only letters, spaces, hyphens, apostrophes, dots and brackets. */
-export function breedName(value: string): string {
+/** "French  Bulldog " to "French Bulldog"; only letters, spaces, hyphens, apostrophes, dots and brackets (and commas and digits for a place). */
+export function breedName(value: string, place = false): string {
   const name = value.normalize("NFC").replace(/\s+/g, " ").trim();
+  if (place) {
+    if (name.length < 2 || name.length > 80 || !/^[\p{L}][\p{L}\p{M}\p{N} '’.,()-]*$/u.test(name)) throw new DomainError("BREED_NAME_INVALID", "Write the place with letters, for example Sở Dầu, Hải Phòng.");
+    return name;
+  }
   if (name.length < 2 || name.length > 80 || !/^[\p{L}][\p{L}\p{M} '’.()-]*$/u.test(name)) throw new DomainError("BREED_NAME_INVALID", "Write the breed name with letters only, for example French Bulldog.");
   // "jack russell terrier" to "Jack Russell Terrier"; a name with any capital is kept as written.
   if (name !== name.toLowerCase()) return name;
@@ -67,6 +71,14 @@ export function buildBreedFactSheet(input: Readonly<{ species: BreedSpecies; bre
   }
   const verified = new Set(facts.filter((fact) => fact.status === "VERIFIED").map((fact) => fact.id));
   const used = new Set<string>();
+  // Place videos: a line keeps its photo only when the server found that photo and no earlier line uses it.
+  const found = new Map((input.draft.photos ?? []).map((photo) => [photo.id, photo]));
+  const usedPhotos = new Set<string>();
+  const photoOf = (beat: BreedResearchDraft["scripts"][number]["beats"][number]) => {
+    if (!beat.photo || !found.has(beat.photo) || usedPhotos.has(beat.photo) || !beat.photoCaption?.trim()) return {};
+    usedPhotos.add(beat.photo);
+    return { photo: beat.photo, photoCaption: beat.photoCaption.trim().slice(0, 60) };
+  };
   const scripts: BreedScript[] = [];
   const skippedScripts: { angle: string; reason: string }[] = [];
   for (const draft of input.draft.scripts.slice(0, BREED_SCRIPTS_PER_BREED)) {
@@ -77,12 +89,13 @@ export function buildBreedFactSheet(input: Readonly<{ species: BreedSpecies; bre
     const words = wordsOf([draft.hook, ...kept.map((beat) => beat.text), draft.ending].join(" "));
     const productId = draft.productId && input.productIds.includes(draft.productId) ? draft.productId : undefined;
     scripts.push({
-      angle, hook: draft.hook.trim(), beats: kept.map((beat) => ({ text: beat.text.trim(), factIds: [...beat.factIds] })), ending: draft.ending.trim(), ...(productId ? { productId } : {}),
+      angle, hook: draft.hook.trim(), beats: kept.map((beat) => ({ text: beat.text.trim(), factIds: [...beat.factIds], ...photoOf(beat) })), ending: draft.ending.trim(), ...(productId ? { productId } : {}),
       words, seconds: Math.round((words / BREED_WORDS_PER_SECOND) * 10) / 10, dropped: draft.beats.filter((beat) => !kept.includes(beat)).map((beat) => beat.text)
     });
   }
   if (!scripts.length) throw new DomainError("BREED_FACTS_TOO_FEW", "No script had enough facts that two websites agree on. Research again, or try the breed's other name.");
-  return { breed: input.breed, species: input.species, facts, scripts, skippedScripts, sourcesSeen: seen.size };
+  const photos = [...found.values()].filter((photo) => usedPhotos.has(photo.id));
+  return { breed: input.breed, species: input.species, facts, scripts, skippedScripts, sourcesSeen: seen.size, ...(input.species === "PLACE" ? { photos } : {}) };
 }
 
 /** One breed per line; blank lines, "1." numbering and bullets are ignored. Returns the clean names and the lines that are not names. */
@@ -126,7 +139,7 @@ export class BreedVideoService {
   /** One breed, researched now. */
   async add(species: BreedSpecies, breed: string, actor: string): Promise<BreedVideo> {
     this.requireResearcher();
-    const name = breedName(breed);
+    const name = breedName(breed, species === "PLACE");
     const { added } = await this.d.store.add([{ species, breed: name, requestedBy: actor }], "PENDING", this.timestamp());
     if (!added[0]) throw new DomainError("BREED_EXISTS", `${name} is already on the list.`);
     return added[0];
@@ -134,6 +147,8 @@ export class BreedVideoService {
 
   /** A list of breeds, queued in order for the weekly plan; nothing is researched yet. */
   async addList(species: BreedSpecies, text: string, actor: string) {
+    // Places are researched one at a time, from a click; the weekly plan and the autopilot are for breeds only.
+    if (species === "PLACE") throw new DomainError("PLACE_LIST_NOT_SUPPORTED", "Add places one at a time: each place is researched when you add it.");
     const { names, invalid } = parseBreedList(text);
     const { added, existing } = await this.d.store.add(names.map((breed) => ({ species, breed, requestedBy: actor })), "QUEUED", this.timestamp());
     return { added: added.length, existing, invalid };

@@ -17,6 +17,8 @@ import { renderScoreOffline } from 'papercraft/lib/paper-music.js';
 import { createHarness } from './harness.js';
 
 const recipe = await (await fetch('./recipe.json')).json();
+// PLACE: a place told through its history: paper scenes and framed photos (credit printed on the frame) instead of a pet
+const PLACE = recipe.species === 'PLACE';
 const C = {
   ground: '#d9cba9', wash: '#cdbb93', washB: '#c9c19a', lane: '#f1e4c6', cobble: '#d8c6a0', cream: '#f3e2c4',
   blue: '#3d5a9e', red: '#c4452f', gold: '#dba23a', sage: '#8e9c62', sageD: '#6f7f4c', wood: '#9a6a40', woodD: '#6e4a2c', ink: '#2c1d12', white: '#f6eedd', navy: '#2b3a66',
@@ -124,7 +126,8 @@ function cutOut(img) {
   return out;
 }
 const CUT = {};
-await Promise.all(Object.entries(recipe.images).map(async ([key, file]) => { const im = new Image(); im.src = `./${file}`; await im.decode(); CUT[key] = cutOut(im); }));
+// a framed photo is shown whole, never cut out of a backdrop
+await Promise.all(Object.entries(recipe.images).map(async ([key, file]) => { const im = new Image(); im.src = `./${file}`; await im.decode(); CUT[key] = key.startsWith('photo:') ? im : cutOut(im); }));
 const rock = [];
 function cutout(si, key, x, z, height, { yaw = 0, sway = 0, wiggle = false } = {}) {
   const art = CUT[key]; if (!art) return null;
@@ -136,12 +139,25 @@ function cutout(si, key, x, z, height, { yaw = 0, sway = 0, wiggle = false } = {
 const heightFor = (key, tall, wide) => { const a = CUT[key]; return a && a.width / a.height > 1.25 ? wide : tall; };
 
 // ---- the stations: the hook asks, each fact line shows the breed and its prop, the ending waves goodbye ---------------
+function placeStation(s, i) {
+  const line = LINES[i], last = i === LINES.length - 1, art = line.prop && CUT[line.prop];
+  if (art && line.prop.startsWith('photo:')) {
+    const w = art.naturalWidth || art.width, h = art.naturalHeight || art.height, height = Math.min(9.2, 9 * h / w);
+    const n = imageCard(art, { height, paper: H.paper, rim: 0, back: 'kraft', maxPx: 1400 });
+    put(i, null, null, { node: n, x: s.x - 0.3, z: s.z + 0.2, yaw: 0, height, sway: 0.05 });
+  } else if (art) cutout(i, line.prop, s.x - 0.3, s.z + 0.2, heightFor(line.prop, 8.6, 6.4), { sway: 0.08 });
+  if (i === 0 && /\?\s*$/.test(line.text)) questionSign(i, s.x + 6.2, s.z - 2.4);
+  if (last) { questionSign(i, s.x - 2.6, s.z + 0.4); sign(i, s.x + 2.8, s.z - 1.4, ['FOLLOW', 'for more!'], { board: C.blue, w: 4.4, h: 2.4, size: 0.66, yaw: -0.2 }); }
+}
 ST.forEach((s, i) => {
+  if (PLACE) placeStation(s, i);
   const line = LINES[i], last = i === LINES.length - 1, pose = CUT[line.pose] ? line.pose : 'sit';
-  cutout(i, pose, s.x - (line.prop ? 1.6 : 0.4), s.z + 0.2, heightFor(pose, 5.6, 4.0), { wiggle: true });
-  if (line.prop && CUT[line.prop]) cutout(i, line.prop, s.x + 2.9, s.z - 1.6, heightFor(line.prop, 4.6, 3.6), { yaw: -0.12, sway: 0.15 });
-  else if (i === 0) questionSign(i, s.x + 3.4, s.z - 1.2);
-  else if (last) sign(i, s.x + 2.8, s.z - 1.4, ['FOLLOW', 'for more!'], { board: C.blue, w: 4.4, h: 2.4, size: 0.66, yaw: -0.2 });
+  if (!PLACE) {
+    cutout(i, pose, s.x - (line.prop ? 1.6 : 0.4), s.z + 0.2, heightFor(pose, 5.6, 4.0), { wiggle: true });
+    if (line.prop && CUT[line.prop]) cutout(i, line.prop, s.x + 2.9, s.z - 1.6, heightFor(line.prop, 4.6, 3.6), { yaw: -0.12, sway: 0.15 });
+    else if (i === 0) questionSign(i, s.x + 3.4, s.z - 1.2);
+    else if (last) sign(i, s.x + 2.8, s.z - 1.4, ['FOLLOW', 'for more!'], { board: C.blue, w: 4.4, h: 2.4, size: 0.66, yaw: -0.2 });
+  }
   if (i === 0 || last) bunting(i, s.x, s.z - 5, last ? [C.gold, C.red, C.blue, C.white] : [C.blue, C.white, C.red], { w: last ? 9 : 7.5 });
   // dressing round the plaza and big near pieces the lens blurs along the bottom (the miniature read)
   bush(i, s.x - 5.6, s.z - 1.6, 0.9, i % 2 ? C.sageD : C.sage); flowers(i, s.x - 3.4, s.z + 2.2, [C.red, C.white, C.gold, C.blue][i % 4]);
@@ -187,7 +203,8 @@ H.onStep((t) => rock.forEach((h, i) => { h.card.rotation.z = 0.035 * Math.sin(t 
 
 // ---- captions: a paper label that slides in from the left with one overshoot and out to the right ------------------
 const escape = (s) => s.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
-const breedPattern = new RegExp(`(${recipe.breed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}s?|\\b\\d{3,4}s?\\b)`, 'gi');
+const placeWords = PLACE ? recipe.breed.split(',').map((part) => part.trim()).filter((part) => part.length > 1).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) : [];
+const breedPattern = PLACE ? new RegExp(`(${[...placeWords, '\\b\\d{1,3}(?:,\\d{3})+\\b', '\\b\\d{4}s?\\b'].join('|')})`, 'g') : new RegExp(`(${recipe.breed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}s?|\\b\\d{3,4}s?\\b)`, 'gi');
 const CAPTIONS = LINES.map((line) => escape(line.text).replace(breedPattern, '<b>$1</b>'));
 const capEl = document.getElementById('cap');
 let shown = -2;

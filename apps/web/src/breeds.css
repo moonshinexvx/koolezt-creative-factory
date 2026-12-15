@@ -47,3 +47,7 @@
 .breed-video { margin-top: 10px; border-top: 1px dashed var(--border, #ddd); padding-top: 10px; }
 .breed-player { display: block; width: 100%; max-width: 270px; aspect-ratio: 9 / 16; background: #000; border-radius: 8px; }
 .breed-redo { background: none; border: none; padding: 0; color: #3d5a9e; text-decoration: underline; cursor: pointer; font-size: 0.8rem; }
+
+/* place videos: the photo of a line, its caption, author and licence */
+.breed-photo { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.breed-photo img { width: 72px; height: 48px; object-fit: cover; border-radius: 3px; border: 1px solid #d9cba9; }
