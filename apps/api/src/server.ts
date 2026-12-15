@@ -213,9 +213,10 @@ export function buildServer(runtime: Runtime = createRuntime()) {
   });
   // Breed fact videos: the breed list, the weekly plan, research (paid, one run per click or per planned week) and script approval.
   const breedId = (request: FastifyRequest) => z.string().uuid().parse((request.params as { id: string }).id);
-  const species = z.enum(["DOG", "CAT", "PLACE"]);
+  const species = z.enum(["DOG", "CAT"]);
   app.get("/api/breed-videos", async () => {
-    const items = await runtime.breedVideos.list();
+    // ideas have their own page
+    const items = (await runtime.breedVideos.list()).filter((item) => item.species !== "IDEA");
     return { ...(await runtime.breedVideos.status()), items, papercut: { ...runtime.breedPapercut.status(), ...(await runtime.breedPapercut.view(items.map((item) => item.id))) } };
   });
   app.post("/api/breed-videos", async (request) => {
@@ -246,6 +247,27 @@ export function buildServer(runtime: Runtime = createRuntime()) {
     return runtime.breedAutopilot.setSettings(input);
   });
   app.post("/api/breed-autopilot/test-notice", async (request) => { ownerOnly(request); await runtime.breedAutopilot.testNotice(); return { sent: true }; });
+  // Idea videos: any idea the owner types; the agent plans it (a small paid call), the owner edits and approves the plan
+  // (the paid research starts), then the breed endpoints below do the rest (approve scripts, art, videos, download).
+  const ideaPlan = z.object({
+    title: z.string().max(200), summary: z.string().max(1000), audience: z.string().max(500), language: z.string().max(100), tone: z.string().max(300),
+    videos: z.array(z.object({ angle: z.string().max(200), idea: z.string().max(800) })).min(1).max(5), research: z.array(z.string().max(500)).min(1).max(10),
+    sources: z.string().max(1000), photos: z.boolean(), voice: z.string().max(500)
+  });
+  app.get("/api/idea-videos", async () => {
+    const items = (await runtime.breedVideos.list()).filter((item) => item.species === "IDEA");
+    return { ...(await runtime.breedVideos.status()), items, papercut: { ...runtime.breedPapercut.status(), ...(await runtime.breedPapercut.view(items.map((item) => item.id))) } };
+  });
+  app.post("/api/idea-videos", async (request) => runtime.breedVideos.addIdea(body(z.object({ brief: z.string().min(1).max(2000) }), request.body).brief, actor(request)));
+  app.put("/api/idea-videos/:id/plan", async (request) => {
+    const input = body(z.object({ updatedAt: z.string().max(40), plan: ideaPlan }), request.body);
+    return runtime.breedVideos.savePlan(breedId(request), input.updatedAt, input.plan);
+  });
+  app.post("/api/idea-videos/:id/plan/approve", async (request) => {
+    const input = body(z.object({ updatedAt: z.string().max(40), plan: ideaPlan }), request.body);
+    return runtime.breedVideos.approvePlan(breedId(request), input.updatedAt, input.plan, actor(request));
+  });
+  app.post("/api/idea-videos/:id/plan/again", async (request) => runtime.breedVideos.planAgain(breedId(request), body(z.object({ brief: z.string().min(1).max(2000) }), request.body).brief));
   app.post("/api/breed-videos/:id/start", async (request) => runtime.breedVideos.startNow(breedId(request)));
   app.post("/api/breed-videos/:id/research", async (request) => runtime.breedVideos.researchAgain(breedId(request)));
   app.post("/api/breed-videos/:id/scripts/:index/approve", async (request) => {

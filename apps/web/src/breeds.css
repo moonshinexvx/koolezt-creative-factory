@@ -51,3 +51,11 @@
 /* place videos: the photo of a line, its caption, author and licence */
 .breed-photo { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
 .breed-photo img { width: 72px; height: 48px; object-fit: cover; border-radius: 3px; border: 1px solid #d9cba9; }
+/* idea videos: the plan editor */
+.idea-plan textarea, .idea-plan input:not([type=checkbox]) { width: 100%; padding: 7px 8px; border: 1px solid #b7c2d1; border-radius: 6px; box-sizing: border-box; font: inherit; }
+.idea-row { display: grid; grid-template-columns: 2fr 1fr 2fr; gap: 8px; }
+.idea-videos { display: grid; gap: 10px; padding-left: 20px; }
+.idea-videos li { display: grid; gap: 4px; }
+.idea-check { display: flex; gap: 8px; align-items: flex-start; }
+.idea-check input { width: auto; margin-top: 3px; }
+.idea-brief { white-space: pre-wrap; }

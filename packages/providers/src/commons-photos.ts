@@ -1,7 +1,7 @@
-import type { PlacePhoto } from "@koolezt/domain";
+import type { FreePhoto } from "@koolezt/domain";
 
 const API = "https://commons.wikimedia.org/w/api.php";
-const USER_AGENT = "koolezt-creative-factory/1.0 (place videos)";
+const USER_AGENT = "koolezt-creative-factory/1.0 (idea videos)";
 /** Licences a video may show with a credit: public domain, CC0, CC BY and CC BY-SA (any version). Never NC, ND or fair use. */
 export function freeLicence(licence: string): boolean {
   const name = licence.trim();
@@ -20,7 +20,7 @@ type ImageInfo = { title: string; imageinfo?: { thumburl?: string; descriptionur
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 
 /**
- * Finds free-licence photos of a place on Wikimedia Commons for the search terms the research agent suggests. Only
+ * Finds free-licence photos on Wikimedia Commons for the search terms the research agent suggests. Only
  * bitmap photos at least 600 px wide whose Commons licence passes freeLicence() are kept, with author, date and
  * description from Commons itself. Not a paid call; a busy answer (429) is waited out once.
  */
@@ -40,13 +40,13 @@ export class CommonsPhotoFinder {
     throw new Error("Wikimedia Commons is busy.");
   }
 
-  async find(terms: readonly string[]): Promise<PlacePhoto[]> {
+  async find(terms: readonly string[]): Promise<FreePhoto[]> {
     const titles: string[] = [];
     for (const term of terms.slice(0, 6)) {
       const found = await this.api({ action: "query", list: "search", srsearch: `${term} filetype:bitmap`, srnamespace: "6", srlimit: "12" }).catch(() => undefined);
       for (const hit of found?.query?.search ?? []) if (typeof hit.title === "string" && !titles.includes(hit.title)) titles.push(hit.title);
     }
-    const photos: PlacePhoto[] = [];
+    const photos: FreePhoto[] = [];
     for (let start = 0; start < titles.length; start += 20) {
       const info = await this.api({
         action: "query", prop: "imageinfo", titles: titles.slice(start, start + 20).join("|"), iiprop: "url|mime|size|extmetadata", iiurlwidth: "1100",

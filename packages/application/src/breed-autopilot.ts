@@ -111,8 +111,8 @@ export class BreedAutopilotService {
   private async advanceBreeds(settings: BreedAutopilotSettings) {
     const since = settings.enabledAt ?? this.timestamp();
     const week = isoWeek(this.now());
-    // Place videos are made only from clicks and never posted by the autopilot.
-    const breeds = (await this.d.breeds.list()).filter((breed) => breed.species !== "PLACE");
+    // Idea videos are made only from clicks and never posted by the autopilot.
+    const breeds = (await this.d.breeds.list()).filter((breed) => breed.species !== "IDEA");
     if (!breeds.some((breed) => breed.status === "QUEUED")) await this.notice(`list-empty:${week}`, "The breed list is empty: add breeds on the Breed videos page, or next week has no videos.");
     const working = breeds.filter((breed) => breed.status === "READY" || breed.status === "APPROVED" || breed.status === "FAILED");
     const ids = working.map((breed) => breed.id);
@@ -159,7 +159,7 @@ export class BreedAutopilotService {
   /** Sends each finished video to Publisher for the next free posting time, in the order the videos were asked for. */
   private async sendVideos(settings: BreedAutopilotSettings) {
     const posts = await this.d.autopilot.posts();
-    const breeds = new Map((await this.d.breeds.list()).filter((breed) => breed.species !== "PLACE").map((breed) => [breed.id, breed]));
+    const breeds = new Map((await this.d.breeds.list()).filter((breed) => breed.species !== "IDEA").map((breed) => [breed.id, breed]));
     const waiting = (await this.d.clips.list())
       .filter((clip) => clip.status === "READY" && clip.outputAssetId && breeds.get(clip.breedVideoId)?.factSheet?.scripts[clip.scriptIndex])
       .filter((clip) => { const post = posts.find((item) => item.clipId === clip.id); return !post || post.status === "SENDING"; })

@@ -1,11 +1,13 @@
 import { DomainError } from "@koolezt/domain";
-import type { BreedFact, BreedFactSheet, BreedResearchDraft, BreedResearchUsage, BreedSchedule, BreedScript, BreedSource, BreedSpecies, BreedVideo, BreedVideoRepository, Product } from "@koolezt/domain";
+import type { BreedFact, BreedFactSheet, BreedResearchDraft, BreedResearchUsage, BreedSchedule, BreedScript, BreedSource, BreedSpecies, BreedVideo, BreedVideoRepository, IdeaPlan, Product } from "@koolezt/domain";
 
 export type BreedProduct = Readonly<{ id: string; name: string; description: string }>;
 export type BreedResearchResult = Readonly<{ draft: BreedResearchDraft; sources: readonly BreedSource[]; usage: BreedResearchUsage }>;
 export interface BreedResearcher {
   readonly model: string;
-  research(input: Readonly<{ species: BreedSpecies; breed: string; products: readonly BreedProduct[] }>): Promise<BreedResearchResult>;
+  research(input: Readonly<{ species: BreedSpecies; breed: string; products: readonly BreedProduct[]; plan?: IdeaPlan }>): Promise<BreedResearchResult>;
+  /** Ideas: plans a video series from the owner's brief (one paid call without web search). */
+  plan?(input: Readonly<{ brief: string; products: readonly BreedProduct[] }>): Promise<Readonly<{ plan: IdeaPlan; usage: BreedResearchUsage }>>;
 }
 
 /** Spoken pace used to time a script: about 2.5 words a second for a clear voiceover. */
@@ -15,17 +17,42 @@ export const BREED_MIN_BEATS = 2;
 export const BREED_SCRIPTS_PER_BREED = 3;
 export const BREED_LIST_LIMIT = 300;
 
-/** "French  Bulldog " to "French Bulldog"; only letters, spaces, hyphens, apostrophes, dots and brackets (and commas and digits for a place). */
-export function breedName(value: string, place = false): string {
+/** "French  Bulldog " to "French Bulldog"; only letters, spaces, hyphens, apostrophes, dots and brackets. */
+export function breedName(value: string): string {
   const name = value.normalize("NFC").replace(/\s+/g, " ").trim();
-  if (place) {
-    if (name.length < 2 || name.length > 80 || !/^[\p{L}][\p{L}\p{M}\p{N} '’.,()-]*$/u.test(name)) throw new DomainError("BREED_NAME_INVALID", "Write the place with letters, for example Sở Dầu, Hải Phòng.");
-    return name;
-  }
   if (name.length < 2 || name.length > 80 || !/^[\p{L}][\p{L}\p{M} '’.()-]*$/u.test(name)) throw new DomainError("BREED_NAME_INVALID", "Write the breed name with letters only, for example French Bulldog.");
   // "jack russell terrier" to "Jack Russell Terrier"; a name with any capital is kept as written.
   if (name !== name.toLowerCase()) return name;
   return name.split(" ").map((word) => (["of", "and", "de", "du"].includes(word) ? word : word.charAt(0).toUpperCase() + word.slice(1))).join(" ");
+}
+
+export const IDEA_BRIEF_MAX = 2000;
+export const IDEA_VIDEOS_MAX = 5;
+const oneLine = (value: unknown, max: number) => String(value ?? "").normalize("NFC").replace(/\p{Cc}+/gu, " ").replace(/\s+/g, " ").trim().slice(0, max);
+/** The owner's idea: any text up to 2000 characters (line breaks kept). */
+export function ideaBrief(value: string): string {
+  const brief = value.normalize("NFC").replace(/\r\n?/g, "\n").split("\n").map((line) => line.replace(/\p{Cc}+/gu, " ").replace(/ +/g, " ").trim()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  if (brief.length < 3) throw new DomainError("IDEA_BRIEF_INVALID", "Describe your idea in a few words, for example: Farm life facts, 3 fun videos.");
+  if (brief.length > IDEA_BRIEF_MAX) throw new DomainError("IDEA_BRIEF_INVALID", `Keep the idea under ${IDEA_BRIEF_MAX} characters.`);
+  return brief;
+}
+/** A name for the idea list: the plan's title, or the start of the brief. Always 2 to 80 characters. */
+export function ideaTitle(value: string): string {
+  const title = oneLine(value, 80);
+  return title.length >= 2 ? title : "Idea";
+}
+/** Checks and trims a plan written by the agent or edited by the owner; approval fields are kept only when given. */
+export function cleanIdeaPlan(input: IdeaPlan): IdeaPlan {
+  const videos = (Array.isArray(input.videos) ? input.videos : []).map((video) => ({ angle: oneLine(video?.angle, 60), idea: oneLine(video?.idea, 300) })).filter((video) => video.angle);
+  const research = (Array.isArray(input.research) ? input.research : []).map((item) => oneLine(item, 200)).filter(Boolean).slice(0, 10);
+  const plan: IdeaPlan = {
+    title: ideaTitle(input.title), summary: oneLine(input.summary, 400), audience: oneLine(input.audience, 200), language: oneLine(input.language, 30) || "English",
+    tone: oneLine(input.tone, 120), videos, research, sources: oneLine(input.sources, 400), photos: input.photos === true, voice: oneLine(input.voice, 200),
+    ...(input.approvedBy && input.approvedAt ? { approvedBy: input.approvedBy, approvedAt: input.approvedAt } : {})
+  };
+  if (!plan.videos.length || plan.videos.length > IDEA_VIDEOS_MAX) throw new DomainError("IDEA_PLAN_INVALID", `Plan 1 to ${IDEA_VIDEOS_MAX} videos, each with an angle.`);
+  if (!plan.research.length) throw new DomainError("IDEA_PLAN_INVALID", "Give the research at least one question.");
+  return plan;
 }
 
 const SECOND_LEVEL = new Set(["co", "com", "org", "net", "gov", "ac", "edu"]);
@@ -57,7 +84,7 @@ const wordsOf = (text: string) => text.split(/\s+/).filter((word) => /[\p{L}\p{N
  * is verified and no earlier script used it, so the three videos tell different things. A script left with too few
  * lines is skipped; with no script left the run fails.
  */
-export function buildBreedFactSheet(input: Readonly<{ species: BreedSpecies; breed: string; draft: BreedResearchDraft; sources: readonly BreedSource[]; productIds: readonly string[] }>): BreedFactSheet {
+export function buildBreedFactSheet(input: Readonly<{ species: BreedSpecies; breed: string; draft: BreedResearchDraft; sources: readonly BreedSource[]; productIds: readonly string[]; maxScripts?: number }>): BreedFactSheet {
   const seen = new Map(input.sources.map((source) => [source.url, source]));
   const ids = new Set<string>();
   const facts: BreedFact[] = [];
@@ -71,7 +98,7 @@ export function buildBreedFactSheet(input: Readonly<{ species: BreedSpecies; bre
   }
   const verified = new Set(facts.filter((fact) => fact.status === "VERIFIED").map((fact) => fact.id));
   const used = new Set<string>();
-  // Place videos: a line keeps its photo only when the server found that photo and no earlier line uses it.
+  // Idea videos: a line keeps its photo only when the server found that photo and no earlier line uses it.
   const found = new Map((input.draft.photos ?? []).map((photo) => [photo.id, photo]));
   const usedPhotos = new Set<string>();
   const photoOf = (beat: BreedResearchDraft["scripts"][number]["beats"][number]) => {
@@ -81,7 +108,7 @@ export function buildBreedFactSheet(input: Readonly<{ species: BreedSpecies; bre
   };
   const scripts: BreedScript[] = [];
   const skippedScripts: { angle: string; reason: string }[] = [];
-  for (const draft of input.draft.scripts.slice(0, BREED_SCRIPTS_PER_BREED)) {
+  for (const draft of input.draft.scripts.slice(0, input.maxScripts ?? BREED_SCRIPTS_PER_BREED)) {
     const kept = draft.beats.filter((beat) => beat.text.trim() && beat.factIds.length > 0 && beat.factIds.every((id) => verified.has(id) && !used.has(id)));
     const angle = draft.angle.trim() || `Video ${scripts.length + skippedScripts.length + 1}`;
     if (kept.length < BREED_MIN_BEATS) { skippedScripts.push({ angle, reason: `Only ${kept.length} line${kept.length === 1 ? "" : "s"} used checked facts that no other video uses.` }); continue; }
@@ -95,7 +122,7 @@ export function buildBreedFactSheet(input: Readonly<{ species: BreedSpecies; bre
   }
   if (!scripts.length) throw new DomainError("BREED_FACTS_TOO_FEW", "No script had enough facts that two websites agree on. Research again, or try the breed's other name.");
   const photos = [...found.values()].filter((photo) => usedPhotos.has(photo.id));
-  return { breed: input.breed, species: input.species, facts, scripts, skippedScripts, sourcesSeen: seen.size, ...(input.species === "PLACE" ? { photos } : {}) };
+  return { breed: input.breed, species: input.species, facts, scripts, skippedScripts, sourcesSeen: seen.size, ...(input.species === "IDEA" ? { photos } : {}) };
 }
 
 /** One breed per line; blank lines, "1." numbering and bullets are ignored. Returns the clean names and the lines that are not names. */
@@ -139,7 +166,8 @@ export class BreedVideoService {
   /** One breed, researched now. */
   async add(species: BreedSpecies, breed: string, actor: string): Promise<BreedVideo> {
     this.requireResearcher();
-    const name = breedName(breed, species === "PLACE");
+    if (species === "IDEA") throw new DomainError("IDEA_USE_IDEA_PAGE", "Add ideas on the Idea videos page.");
+    const name = breedName(breed);
     const { added } = await this.d.store.add([{ species, breed: name, requestedBy: actor }], "PENDING", this.timestamp());
     if (!added[0]) throw new DomainError("BREED_EXISTS", `${name} is already on the list.`);
     return added[0];
@@ -147,8 +175,8 @@ export class BreedVideoService {
 
   /** A list of breeds, queued in order for the weekly plan; nothing is researched yet. */
   async addList(species: BreedSpecies, text: string, actor: string) {
-    // Places are researched one at a time, from a click; the weekly plan and the autopilot are for breeds only.
-    if (species === "PLACE") throw new DomainError("PLACE_LIST_NOT_SUPPORTED", "Add places one at a time: each place is researched when you add it.");
+    // Ideas are added one at a time on the Idea videos page; the weekly plan and the autopilot are for breeds only.
+    if (species === "IDEA") throw new DomainError("IDEA_USE_IDEA_PAGE", "Add ideas on the Idea videos page.");
     const { names, invalid } = parseBreedList(text);
     const { added, existing } = await this.d.store.add(names.map((breed) => ({ species, breed, requestedBy: actor })), "QUEUED", this.timestamp());
     return { added: added.length, existing, invalid };
@@ -180,8 +208,8 @@ export class BreedVideoService {
     if (!item) return false;
     try {
       const products = (await this.d.products()).filter((product) => product.active).map((product) => ({ id: product.id, name: product.name, description: product.description }));
-      const result = await this.d.researcher.research({ species: item.species, breed: item.breed, products });
-      const factSheet = buildBreedFactSheet({ species: item.species, breed: item.breed, draft: result.draft, sources: result.sources, productIds: products.map((product) => product.id) });
+      const result = await this.d.researcher.research({ species: item.species, breed: item.breed, products, ...(item.plan ? { plan: item.plan } : {}) });
+      const factSheet = buildBreedFactSheet({ species: item.species, breed: item.breed, draft: result.draft, sources: result.sources, productIds: products.map((product) => product.id), ...(item.plan ? { maxScripts: item.plan.videos.length } : {}) });
       await this.d.store.finish(item.id, { factSheet, usage: result.usage }, this.timestamp());
     } catch (error) {
       const usage = usageOf(error);
@@ -192,6 +220,8 @@ export class BreedVideoService {
 
   async researchAgain(id: string): Promise<BreedVideo> {
     this.requireResearcher();
+    const item = await this.d.store.get(id);
+    if (item.species === "IDEA" && !item.plan?.approvedAt) throw new DomainError("IDEA_PLAN_NOT_APPROVED", "Approve the plan first.");
     await this.d.store.queue(id, this.timestamp());
     return this.d.store.get(id);
   }
@@ -206,6 +236,59 @@ export class BreedVideoService {
     if (script.approvedAt) return item;
     const scripts = sheet.scripts.map((entry, position) => (position === index ? { ...entry, approvedBy: actor, approvedAt: this.timestamp() } : entry));
     return this.d.store.saveSheet(id, item.updatedAt, { ...sheet, scripts }, scripts.every((entry) => entry.approvedAt) ? "APPROVED" : "READY", this.timestamp());
+  }
+
+  // ---- ideas: the owner types an idea, the agent plans it, the owner edits and approves the plan, then the research ----
+  private requirePlanner() { if (!this.d.researcher?.plan) throw new DomainError("BREED_RESEARCH_NOT_CONFIGURED", "Claude is not set up for idea videos (ANTHROPIC_API_KEY)."); }
+  private activeProducts = async () => (await this.d.products()).filter((product) => product.active).map((product) => ({ id: product.id, name: product.name, description: product.description }));
+
+  /** A new idea, planned now (one small paid Claude call). */
+  async addIdea(brief: string, actor: string): Promise<BreedVideo> {
+    this.requirePlanner();
+    const text = ideaBrief(brief);
+    return this.d.store.addIdea({ breed: ideaTitle(text.split("\n")[0]!), brief: text, requestedBy: actor }, this.timestamp());
+  }
+
+  /** Plans the oldest waiting idea; false when nothing is waiting. */
+  async planNext(): Promise<boolean> {
+    if (!this.d.researcher?.plan) return false;
+    const item = await this.d.store.claimNextPlan(this.timestamp());
+    if (!item) return false;
+    try {
+      const result = await this.d.researcher.plan({ brief: item.brief ?? item.breed, products: await this.activeProducts() });
+      await this.d.store.finishPlan(item.id, { plan: cleanIdeaPlan(result.plan), usage: result.usage }, this.timestamp());
+    } catch (error) {
+      const usage = usageOf(error);
+      await this.d.store.finishPlan(item.id, { error: error instanceof Error && error.message ? error.message : "The plan could not be made.", ...(usage ? { usage } : {}) }, this.timestamp());
+    }
+    return true;
+  }
+
+  private async readyIdea(id: string) {
+    const item = await this.d.store.get(id);
+    if (item.species !== "IDEA" || item.status !== "PLAN_READY") throw new DomainError("IDEA_PLAN_NOT_READY", "Only a finished plan can be edited or approved.");
+    return item;
+  }
+  /** Saves the owner's edits of the plan. */
+  async savePlan(id: string, updatedAt: string, plan: IdeaPlan): Promise<BreedVideo> {
+    await this.readyIdea(id);
+    // an edit never approves: the approval fields are dropped
+    const edited: Record<string, unknown> = { ...plan };
+    delete edited.approvedAt; delete edited.approvedBy;
+    return this.d.store.savePlan(id, updatedAt, cleanIdeaPlan(edited as IdeaPlan), false, this.timestamp());
+  }
+  /** Approves the plan (with the owner's edits) and starts the paid research. */
+  async approvePlan(id: string, updatedAt: string, plan: IdeaPlan, actor: string): Promise<BreedVideo> {
+    this.requireResearcher();
+    await this.readyIdea(id);
+    return this.d.store.savePlan(id, updatedAt, cleanIdeaPlan({ ...plan, approvedBy: actor, approvedAt: this.timestamp() }), true, this.timestamp());
+  }
+  /** Plans again, from the brief as the owner left it (facts, scripts and approvals are replaced later by the new research). */
+  async planAgain(id: string, brief: string): Promise<BreedVideo> {
+    this.requirePlanner();
+    const item = await this.d.store.get(id);
+    if (item.species !== "IDEA") throw new DomainError("IDEA_NOT_FOUND", "This idea was not found.");
+    return this.d.store.replan(id, ideaBrief(brief), this.timestamp());
   }
 
   remove(id: string) { return this.d.store.remove(id); }

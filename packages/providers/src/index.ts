@@ -385,8 +385,8 @@ export class UnavailableCompositionProvider implements CompositionProvider {
   async submit(): Promise<ProviderSubmission> { throw new DomainError(this.configurationError.code, this.configurationError.message); }
   async getStatus(): Promise<ProviderJobStatus<CompositionOutput>> { throw new DomainError(this.configurationError.code, this.configurationError.message); }
 }
-export { BREED_RESEARCH_SYSTEM, BREED_SHEET_SYSTEM, BreedResearchError, breedSheetSchema, breedSourcesOf, ClaudeBreedResearcher, commonsSearchTerms, PLACE_RESEARCH_SYSTEM, PLACE_SHEET_SYSTEM } from "./breed-research.js";
-export type { BreedResearchProduct, PlacePhotoFinder } from "./breed-research.js";
+export { BREED_RESEARCH_SYSTEM, BREED_SHEET_SYSTEM, BreedResearchError, breedSheetSchema, breedSourcesOf, ClaudeBreedResearcher, commonsSearchTerms, IDEA_PLAN_SYSTEM, IDEA_RESEARCH_SYSTEM, IDEA_SHEET_SYSTEM, ideaPlanSchema } from "./breed-research.js";
+export type { BreedResearchProduct, FreePhotoFinder } from "./breed-research.js";
 export { CommonsPhotoFinder, creditAuthor, freeLicence } from "./commons-photos.js";
 export { ClaudeAdResearchAnalyst, fitResearchNotes, GoogleSheetsReader, shortenNote } from "./ad-research.js";
 export type { GoogleServiceAccount, ResearchProduct, SheetTab } from "./ad-research.js";

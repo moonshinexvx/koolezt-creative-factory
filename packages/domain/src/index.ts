@@ -1389,17 +1389,41 @@ export interface AdResearchRepository {
 }
 
 /** Breed fact videos: what the Marketing Agent found about one breed, checked against its sources. */
-/** PLACE: a town, ward or landmark told through its history (place videos); never sent to Publisher by the autopilot. */
-export type BreedSpecies = "DOG" | "CAT" | "PLACE";
-export const BREED_FACT_TOPICS = ["ORIGIN", "HISTORY", "SIZE", "LIFESPAN", "COAT", "TEMPERAMENT", "CARE", "HEALTH", "FUN_FACT"] as const;
-/** The topics of a place: its name, its history, war years, rebuilding, today, and surprising facts. */
-export const PLACE_FACT_TOPICS = ["NAME", "HISTORY", "WAR", "REBUILD", "TODAY", "FUN_FACT"] as const;
-export type BreedFactTopic = (typeof BREED_FACT_TOPICS)[number] | (typeof PLACE_FACT_TOPICS)[number];
 /**
- * A free-licence photo of a place (Wikimedia Commons: public domain, CC0, CC BY or CC BY-SA), its licence read from
- * Commons itself. The video shows it in a paper frame with its caption and credit.
+ * IDEA: any video idea the owner types (idea videos): the agent plans it, the owner approves the plan, then the same
+ * research, checked facts, scripts and papercut videos as a breed. Never planned weekly nor posted by the autopilot.
  */
-export type PlacePhoto = Readonly<{
+export type BreedSpecies = "DOG" | "CAT" | "IDEA";
+export const BREED_FACT_TOPICS = ["ORIGIN", "HISTORY", "SIZE", "LIFESPAN", "COAT", "TEMPERAMENT", "CARE", "HEALTH", "FUN_FACT"] as const;
+/** A breed fact has one of the topics above; an idea's facts carry the short topic names its plan uses. */
+export type BreedFactTopic = (typeof BREED_FACT_TOPICS)[number] | (string & Record<never, never>);
+/** The agent's plan for an idea video series, edited and approved by the owner before the paid research. */
+export type IdeaPlan = Readonly<{
+  /** A short name for the series, e.g. "Farm life facts". */
+  title: string;
+  summary: string;
+  audience: string;
+  /** The language of the scripts and the voice, e.g. "English". */
+  language: string;
+  tone: string;
+  /** One entry per video (1 to 5): its angle and what it shows. */
+  videos: readonly Readonly<{ angle: string; idea: string }>[];
+  /** What the research must find out. */
+  research: readonly string[];
+  /** The kinds of sources to trust. */
+  sources: string;
+  /** Look for free-licence photos (real places, history, nature) to show next to the paper scenes. */
+  photos: boolean;
+  /** How the voice should sound. */
+  voice: string;
+  approvedBy?: string;
+  approvedAt?: string;
+}>;
+/**
+ * A free-licence photo (Wikimedia Commons: public domain, CC0, CC BY or CC BY-SA), its licence read from Commons itself.
+ * The video shows it in a paper frame with its caption and credit.
+ */
+export type FreePhoto = Readonly<{
   id: string;
   /** The Commons file name, e.g. "File:USN 1122322.jpg". */
   title: string;
@@ -1416,7 +1440,7 @@ export type PlacePhoto = Readonly<{
 export type BreedFactStatus = "VERIFIED" | "ONE_SOURCE" | "CONFLICT";
 export type BreedSource = Readonly<{ url: string; title: string }>;
 export type BreedFact = Readonly<{ id: string; topic: BreedFactTopic; fact: string; sources: readonly BreedSource[]; status: BreedFactStatus; note?: string }>;
-/** photo / photoCaption: a place video line shown with a free-licence photo and its caption (year and place). */
+/** photo / photoCaption: an idea video line shown with a free-licence photo and its caption (what, where, when). */
 export type BreedScriptBeat = Readonly<{ text: string; factIds: readonly string[]; photo?: string; photoCaption?: string }>;
 /** One 15-second video about the breed; a breed gets three, each on different facts. */
 export type BreedScript = Readonly<{
@@ -1443,19 +1467,22 @@ export type BreedFactSheet = Readonly<{
   skippedScripts: readonly Readonly<{ angle: string; reason: string }>[];
   /** Every page the agent actually opened or found in a search. */
   sourcesSeen: number;
-  /** Place videos: the free-licence photos the scripts use. */
-  photos?: readonly PlacePhoto[];
+  /** Idea videos: the free-licence photos the scripts use. */
+  photos?: readonly FreePhoto[];
 }>;
 /** What Claude hands back before the checks: every claim with the pages it came from. */
 export type BreedResearchDraft = Readonly<{
   facts: readonly Readonly<{ id: string; topic: BreedFactTopic; fact: string; sourceUrls: readonly string[]; agreement: "AGREE" | "DISAGREE" | "ONE_SOURCE"; note?: string }>[];
   scripts: readonly Readonly<{ angle: string; hook: string; beats: readonly BreedScriptBeat[]; ending: string; productId?: string }>[];
-  /** Place videos: the free-licence photos the scripts could use (found by the server, licences checked). */
-  photos?: readonly PlacePhoto[];
+  /** Idea videos: the free-licence photos the scripts could use (found by the server, licences checked). */
+  photos?: readonly FreePhoto[];
 }>;
 export type BreedResearchUsage = Readonly<{ model: string; inputTokens: number; outputTokens: number; cacheReadTokens: number; webSearches: number; webFetches: number }>;
-/** QUEUED: on the list for a later week. PENDING: waiting for the worker. APPROVED: every script approved. */
-export type BreedVideoStatus = "QUEUED" | "PENDING" | "RUNNING" | "READY" | "FAILED" | "APPROVED";
+/**
+ * QUEUED: on the list for a later week. PENDING: waiting for the worker. APPROVED: every script approved.
+ * Ideas start with PLAN_PENDING (waiting for the planner), PLAN_RUNNING, PLAN_READY (the owner edits and approves the plan).
+ */
+export type BreedVideoStatus = "QUEUED" | "PENDING" | "RUNNING" | "READY" | "FAILED" | "APPROVED" | "PLAN_PENDING" | "PLAN_RUNNING" | "PLAN_READY";
 export type BreedVideo = Readonly<{
   id: string;
   species: BreedSpecies;
@@ -1465,6 +1492,9 @@ export type BreedVideo = Readonly<{
   position: number;
   /** ISO week (2026-W50) the weekly plan started it, when it did. */
   scheduledWeek?: string;
+  /** Ideas: what the owner asked for, and the agent's plan. */
+  brief?: string;
+  plan?: IdeaPlan;
   factSheet?: BreedFactSheet;
   error?: string;
   usage?: BreedResearchUsage;
@@ -1493,6 +1523,16 @@ export interface BreedVideoRepository {
   remove(id: string): Promise<void>;
   /** Research cut off by a restart is failed, never repeated automatically (it is a paid call). */
   failInterrupted(timestamp: string): Promise<number>;
+  /** Ideas: a new idea waits for the planner (PLAN_PENDING). */
+  addIdea(input: Readonly<{ breed: string; brief: string; requestedBy: string }>, timestamp: string): Promise<BreedVideo>;
+  /** Marks the oldest idea waiting for a plan as PLAN_RUNNING and returns it. */
+  claimNextPlan(timestamp: string): Promise<BreedVideo | undefined>;
+  /** The plan (PLAN_READY; the idea takes the plan's title when no other idea has it) or the failure. */
+  finishPlan(id: string, outcome: Readonly<{ plan: IdeaPlan; usage: BreedResearchUsage } | { error: string; usage?: BreedResearchUsage }>, timestamp: string): Promise<void>;
+  /** Saves the owner's edits of a PLAN_READY plan, only if nobody changed it since `updatedAt`; `research` starts the research (PENDING). */
+  savePlan(id: string, updatedAt: string, plan: IdeaPlan, research: boolean, timestamp: string): Promise<BreedVideo>;
+  /** Plans the idea again from a (possibly edited) brief; refused while it is planned or researched. */
+  replan(id: string, brief: string, timestamp: string): Promise<BreedVideo>;
   schedule(): Promise<BreedSchedule>;
   setSchedule(schedule: BreedSchedule): Promise<BreedSchedule>;
 }

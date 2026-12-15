@@ -17,8 +17,8 @@ import { renderScoreOffline } from 'papercraft/lib/paper-music.js';
 import { createHarness } from './harness.js';
 
 const recipe = await (await fetch('./recipe.json')).json();
-// PLACE: a place told through its history: paper scenes and framed photos (credit printed on the frame) instead of a pet
-const PLACE = recipe.species === 'PLACE';
+// IDEA: an idea video: paper scenes and framed photos (credit printed on the frame) instead of a pet
+const IDEA = recipe.species === 'IDEA';
 const C = {
   ground: '#d9cba9', wash: '#cdbb93', washB: '#c9c19a', lane: '#f1e4c6', cobble: '#d8c6a0', cream: '#f3e2c4',
   blue: '#3d5a9e', red: '#c4452f', gold: '#dba23a', sage: '#8e9c62', sageD: '#6f7f4c', wood: '#9a6a40', woodD: '#6e4a2c', ink: '#2c1d12', white: '#f6eedd', navy: '#2b3a66',
@@ -139,7 +139,7 @@ function cutout(si, key, x, z, height, { yaw = 0, sway = 0, wiggle = false } = {
 const heightFor = (key, tall, wide) => { const a = CUT[key]; return a && a.width / a.height > 1.25 ? wide : tall; };
 
 // ---- the stations: the hook asks, each fact line shows the breed and its prop, the ending waves goodbye ---------------
-function placeStation(s, i) {
+function ideaStation(s, i) {
   const line = LINES[i], last = i === LINES.length - 1, art = line.prop && CUT[line.prop];
   if (art && line.prop.startsWith('photo:')) {
     const w = art.naturalWidth || art.width, h = art.naturalHeight || art.height, height = Math.min(9.2, 9 * h / w);
@@ -150,9 +150,9 @@ function placeStation(s, i) {
   if (last) { questionSign(i, s.x - 2.6, s.z + 0.4); sign(i, s.x + 2.8, s.z - 1.4, ['FOLLOW', 'for more!'], { board: C.blue, w: 4.4, h: 2.4, size: 0.66, yaw: -0.2 }); }
 }
 ST.forEach((s, i) => {
-  if (PLACE) placeStation(s, i);
+  if (IDEA) ideaStation(s, i);
   const line = LINES[i], last = i === LINES.length - 1, pose = CUT[line.pose] ? line.pose : 'sit';
-  if (!PLACE) {
+  if (!IDEA) {
     cutout(i, pose, s.x - (line.prop ? 1.6 : 0.4), s.z + 0.2, heightFor(pose, 5.6, 4.0), { wiggle: true });
     if (line.prop && CUT[line.prop]) cutout(i, line.prop, s.x + 2.9, s.z - 1.6, heightFor(line.prop, 4.6, 3.6), { yaw: -0.12, sway: 0.15 });
     else if (i === 0) questionSign(i, s.x + 3.4, s.z - 1.2);
@@ -203,8 +203,9 @@ H.onStep((t) => rock.forEach((h, i) => { h.card.rotation.z = 0.035 * Math.sin(t 
 
 // ---- captions: a paper label that slides in from the left with one overshoot and out to the right ------------------
 const escape = (s) => s.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
-const placeWords = PLACE ? recipe.breed.split(',').map((part) => part.trim()).filter((part) => part.length > 1).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) : [];
-const breedPattern = PLACE ? new RegExp(`(${[...placeWords, '\\b\\d{1,3}(?:,\\d{3})+\\b', '\\b\\d{4}s?\\b'].join('|')})`, 'g') : new RegExp(`(${recipe.breed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}s?|\\b\\d{3,4}s?\\b)`, 'gi');
+// an idea's title parts (e.g. a place and its city) and its years or big numbers are bold
+const ideaWords = IDEA ? recipe.breed.split(',').map((part) => part.trim()).filter((part) => part.length > 1).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) : [];
+const breedPattern = IDEA ? new RegExp(`(${[...ideaWords, '\\b\\d{1,3}(?:,\\d{3})+\\b', '\\b\\d{4}s?\\b'].join('|')})`, 'g') : new RegExp(`(${recipe.breed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}s?|\\b\\d{3,4}s?\\b)`, 'gi');
 const CAPTIONS = LINES.map((line) => escape(line.text).replace(breedPattern, '<b>$1</b>'));
 const capEl = document.getElementById('cap');
 let shown = -2;

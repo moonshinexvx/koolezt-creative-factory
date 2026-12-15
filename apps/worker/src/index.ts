@@ -96,6 +96,7 @@ const runBreedResearch = async () => {
   try {
     const started = await runtime.breedVideos.runSchedule();
     if (started) console.info("weekly breed plan started research", { started });
+    while (!stopping && await runtime.breedVideos.planNext()) { /* one idea plan at a time */ }
     while (!stopping && await runtime.breedVideos.researchNext()) { /* one breed at a time */ }
   } catch (error) {
     console.error("breed research failed", { errorName: error instanceof Error ? error.name : "UnknownError" });
