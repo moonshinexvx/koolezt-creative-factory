@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "./api.js";
+import { MarketingManager } from "./marketing-manager.js";
 import { SendToPublisher } from "./publisher.js";
 
 const motionLabel: Record<string, string> = { ZOOM_IN: "slow zoom in", ZOOM_OUT: "slow zoom out", PAN_LEFT: "pan left", PAN_RIGHT: "pan right", PAN_UP: "pan up", PAN_DOWN: "pan down", DRIFT: "slow drift" };
@@ -493,6 +494,7 @@ export function MakeVideos({ referenceId, winnerProductId, productId, reportRead
       {referenceId && target && target !== winnerProductId && <p className="muted small">Claude borrows only this winner's style (hook, pacing, shots, voice, call to action). Words, facts and photos come from {productName(target)}.</p>}
     </>}
     {reportReady && <PcRenderer />}
+    {productId && reportReady && <MarketingManager productId={productId} titles={Object.fromEntries(batches.flatMap(({ videos }: any) => videos.map((video: any) => [video.id, video.plan?.title ?? "Untitled video"])))} />}
     {error && <p className="error" role="alert">{error}</p>}
     {batches.map(({ batch, videos }) => {
       const chosen = videos.filter((video: any) => selected.includes(video.id));

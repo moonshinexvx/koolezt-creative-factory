@@ -1,5 +1,5 @@
 import { DomainError } from "@koolezt/domain";
-import type { MetaAdAccount, MetaAdCreative, MetaAdMetrics, MetaAdsGateway, MetaAdSummary } from "@koolezt/domain";
+import type { AdResultsReader, AdUsingPost, MetaAdAccount, MetaAdCreative, MetaAdMetrics, MetaAdsGateway, MetaAdSummary } from "@koolezt/domain";
 
 type Raw = Record<string, unknown>;
 type ActionList = readonly Readonly<{ action_type?: string; value?: string | number }>[] | undefined;
@@ -57,7 +57,11 @@ function summary(accountId: string, row: Raw): MetaAdSummary {
   };
 }
 
-export class HttpMetaAdsGateway implements MetaAdsGateway {
+// Every status an ad that ever ran can have (deleted ads are left out).
+const AD_STATUSES = ["ACTIVE", "PAUSED", "CAMPAIGN_PAUSED", "ADSET_PAUSED", "ARCHIVED", "IN_PROCESS", "WITH_ISSUES", "PENDING_REVIEW", "DISAPPROVED"];
+const MAX_PAGES = 30;
+
+export class HttpMetaAdsGateway implements MetaAdsGateway, AdResultsReader {
   readonly accountIds: readonly string[];
   private readonly base: string;
   constructor(private readonly config: Readonly<{ accessToken: string; accountIds: readonly string[]; apiVersion?: string; timeoutMs?: number; fetch?: typeof fetch }>) {
@@ -68,7 +72,9 @@ export class HttpMetaAdsGateway implements MetaAdsGateway {
   }
 
   private async get(path: string, params: Readonly<Record<string, string>> = {}, token = this.config.accessToken): Promise<Raw> {
-    const url = new URL(`${this.base}/${path}`);
+    // A paging link from Meta is followed as it is, but only on graph.facebook.com.
+    const url = path.startsWith("https://") ? new URL(path) : new URL(`${this.base}/${path}`);
+    if (url.hostname !== "graph.facebook.com") throw new DomainError("META_REQUEST_FAILED", "Meta sent a paging link to another site.");
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
     let response: Response;
     try {
@@ -91,6 +97,61 @@ export class HttpMetaAdsGateway implements MetaAdsGateway {
     const id = normalizeAdAccountId(accountId);
     if (!this.accountIds.includes(id)) throw new DomainError("META_AD_ACCOUNT_NOT_CONFIGURED", "This ad account is not configured for Creative Factory.");
     return id;
+  }
+
+  /** All pages of a list, following Meta's paging links (at most MAX_PAGES). */
+  private async all(path: string, params: Readonly<Record<string, string>>): Promise<Raw[]> {
+    const rows: Raw[] = [];
+    let next: string | undefined = path;
+    let first = true;
+    for (let page = 0; next && page < MAX_PAGES; page++) {
+      const body = await this.get(next, first ? params : {});
+      first = false;
+      rows.push(...((body.data ?? []) as Raw[]));
+      const link = (body.paging as Raw | undefined)?.next;
+      next = typeof link === "string" ? link : undefined;
+    }
+    return rows;
+  }
+
+  async adsForPosts(accountId: string, storyIds: ReadonlySet<string>): Promise<readonly AdUsingPost[]> {
+    const id = this.assertAccount(accountId);
+    if (!storyIds.size) return [];
+    const ads = await this.all(`${id}/ads`, { fields: "name,effective_status,campaign{name},adset{name},creative{effective_object_story_id,object_story_id}", limit: "200", effective_status: JSON.stringify(AD_STATUSES) });
+    return ads.flatMap((ad) => {
+      const creative = (ad.creative ?? {}) as Raw;
+      const storyId = [creative.effective_object_story_id, creative.object_story_id].map((value) => String(value ?? "")).find((value) => value && storyIds.has(value));
+      if (!storyId || !ad.id) return [];
+      const name = (value: unknown) => (value && typeof value === "object" && (value as Raw).name ? { name: String((value as Raw).name) } : undefined);
+      return [{
+        adId: String(ad.id), adName: String(ad.name ?? "Untitled ad").slice(0, 400), storyId,
+        ...(ad.effective_status ? { status: String(ad.effective_status) } : {}),
+        ...(name(ad.campaign) ? { campaignName: name(ad.campaign)!.name } : {}), ...(name(ad.adset) ? { adsetName: name(ad.adset)!.name } : {})
+      }];
+    });
+  }
+
+  async adTotals(accountId: string, adIds: readonly string[], window: "LIFETIME" | "LAST_7_DAYS"): Promise<readonly MetaAdSummary[]> {
+    const id = this.assertAccount(accountId);
+    const ids = [...new Set(adIds.filter((adId) => /^[0-9]{5,25}$/.test(adId)))];
+    const out: MetaAdSummary[] = [];
+    for (let start = 0; start < ids.length; start += 50) {
+      const rows = await this.all(`${id}/insights`, {
+        level: "ad", fields: INSIGHT_FIELDS, limit: "500", date_preset: window === "LIFETIME" ? "maximum" : "last_7d",
+        filtering: JSON.stringify([{ field: "ad.id", operator: "IN", value: ids.slice(start, start + 50) }])
+      });
+      out.push(...rows.map((row) => summary(id, row)).filter((item) => item.adId));
+    }
+    return out;
+  }
+
+  async videoStoryId(facebookVideoId: string): Promise<string | undefined> {
+    if (!/^[0-9]{5,25}$/.test(facebookVideoId)) return undefined;
+    const video = await this.get(facebookVideoId, { fields: "post_id,from{id}" });
+    const pageId = String(((video.from ?? {}) as Raw).id ?? "");
+    const postId = String(video.post_id ?? "");
+    if (!postId) return undefined;
+    return postId.includes("_") ? postId : pageId ? `${pageId}_${postId}` : undefined;
   }
 
   async listAccounts(): Promise<readonly MetaAdAccount[]> {

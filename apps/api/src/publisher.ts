@@ -30,6 +30,9 @@ export class PublisherClient {
     return this.call("/api/intake/kcf-reel", { method: "POST", body: JSON.stringify(input) });
   }
 
+  /** Creative Factory ad videos Publisher posted as hidden Page videos (read-only). */
+  kcfAdVideos(): Promise<readonly Readonly<{ ref: string; facebookVideoId: string; postedAt: string }>[]> { return this.call("/api/intake/kcf-ad-videos"); }
+
   postStatus(id: string): Promise<BreedReelStatus> { return this.call(`/api/intake/posts/${encodeURIComponent(id)}`); }
 
   send(input: PublisherSend): Promise<Readonly<{ id: string; status: string }>> {

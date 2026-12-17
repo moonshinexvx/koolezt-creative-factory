@@ -390,3 +390,5 @@ export type { BreedResearchProduct, FreePhotoFinder } from "./breed-research.js"
 export { CommonsPhotoFinder, creditAuthor, freeLicence } from "./commons-photos.js";
 export { ClaudeAdResearchAnalyst, fitResearchNotes, GoogleSheetsReader, shortenNote } from "./ad-research.js";
 export type { GoogleServiceAccount, ResearchProduct, SheetTab } from "./ad-research.js";
+export { ClaudeMarketingManager, MANAGER_PICKS_SYSTEM, MANAGER_VIDEO_SYSTEM, managerPicksSchema, videoNotesSchema } from "./marketing-manager.js";
+export type { ManagerCallUsage, ManagerChoiceInput, ManagerResults, ManagerVideoInput } from "./marketing-manager.js";

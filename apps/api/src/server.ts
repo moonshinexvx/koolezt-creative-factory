@@ -200,6 +200,26 @@ export function buildServer(runtime: Runtime = createRuntime()) {
     request.log.info({ videoId: video.id, publisherPostId: sent.id, accounts: input.accountIds.length }, "video sent to Publisher");
     return sent;
   });
+  // Marketing Manager: Claude reviews a product's finished ad videos and picks the ones to run first, using the Meta
+  // results of the ads that run them (read-only). Asking is paid, so it is owner-only and runs in the worker.
+  app.get("/api/marketing", async (request) => {
+    const productId = z.string().uuid().parse((request.query as { productId?: string }).productId);
+    const videos = await runtime.marketingManager.readyVideos(productId);
+    const [estimate, reviews, results, sync] = await Promise.all([
+      runtime.marketingManager.estimate(productId), runtime.marketingManager.list(productId),
+      runtime.adResults.byVideo(videos.map((video) => video.id)), runtime.adResults.lastSync()
+    ]);
+    return { configured: { manager: runtime.marketingManager.configured, results: runtime.adResults.configured }, estimate, reviews, results, ...(sync ? { sync } : {}) };
+  });
+  app.post("/api/marketing/reviews", async (request) => {
+    ownerOnly(request);
+    const input = body(z.object({ productId: z.string().uuid(), pickCount: z.number().int().min(1).max(10) }), request.body);
+    return runtime.marketingManager.request(input.productId, input.pickCount, actor(request));
+  });
+  app.post("/api/marketing/results/sync", async (request) => {
+    ownerOnly(request);
+    return runtime.adResults.sync();
+  });
   // Ad Research: winning US ads from Muse's weekly sheet, with Claude's notes for our products.
   app.get("/api/ad-research", async () => ({ ...runtime.adResearch.status(), ads: await runtime.adResearch.list() }));
   app.post("/api/ad-research/sync", async () => runtime.adResearch.sync());

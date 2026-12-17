@@ -128,3 +128,24 @@
 .pc-badge.online { background: #e3f6e8; color: #1d6b34; }
 .pc-badge.offline { background: #f1f1f1; color: #666; }
 .setup-code { font-family: ui-monospace, monospace; letter-spacing: 0.08em; }
+
+/* Marketing Manager */
+.marketing-manager { margin: 14px 0; }
+.mm-sync { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0 10px; }
+.mm-summary { font-size: 1.02em; background: #f6f8fb; border-left: 3px solid #3b6fd8; padding: 8px 12px; border-radius: 4px; }
+.mm-picks li { margin: 8px 0; }
+.mm-verdict { display: inline-block; border-radius: 999px; padding: 1px 8px; font-size: .85em; font-weight: 600; margin-left: 6px; }
+.mm-verdict.run { background: #e3f6e8; color: #1d6b34; }
+.mm-verdict.maybe { background: #fff4da; color: #7a5a00; }
+.mm-verdict.skip { background: #fde8e8; color: #8a2d2d; }
+.mm-adsets { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.mm-adset { border: 1px solid #e3e6eb; border-radius: 6px; padding: 8px 10px; }
+.mm-adset ul { margin: 6px 0 0; padding-left: 18px; }
+.mm-notes { display: grid; gap: 10px; margin-top: 10px; }
+.mm-note { border: 1px solid #e3e6eb; border-radius: 6px; padding: 8px 10px; display: grid; gap: 4px; }
+.mm-checks { display: flex; flex-wrap: wrap; gap: 6px; }
+.mm-check { font-size: .8em; border-radius: 4px; padding: 1px 6px; background: #f1f1f1; }
+.mm-check.strong { background: #e3f6e8; color: #1d6b34; }
+.mm-check.weak { background: #fde8e8; color: #8a2d2d; }
+.mm-must { color: #8a2d2d; }
+.mm-results b { font-weight: 600; }

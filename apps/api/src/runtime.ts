@@ -1,13 +1,16 @@
 import { readFileSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { resolve } from "node:path";
 import { PublisherClient } from "./publisher.js";
 import { TelegramNotifier } from "./telegram.js";
-import { AdResearchService, BreedAutopilotService, BreedPapercutService, BreedVideoService, CompositionProviderRegistry, landingImage, CreativeDnaService, CreativeFactoryService, CreativeStrategyService, isMetaVideoUrl, MetaWinnerService, StoreProductImporter, VideoProviderRegistry, WinnerJobRunner, WinnerVideoService } from "@koolezt/application";
+import { AdResultsService, MarketingManagerService, AdResearchService, BreedAutopilotService, BreedPapercutService, BreedVideoService, CompositionProviderRegistry, landingImage, CreativeDnaService, CreativeFactoryService, CreativeStrategyService, isMetaVideoUrl, MetaWinnerService, StoreProductImporter, VideoProviderRegistry, WinnerJobRunner, WinnerVideoService } from "@koolezt/application";
 import { DomainError } from "@koolezt/domain";
-import { DesktopCompositionProvider, PostgresAdResearchStore, PostgresBreedArtStore, PostgresBreedAutopilotStore, PostgresBreedClipStore, PostgresBreedVideoStore, PostgresCreativeDnaStore, PostgresWinnerJobStore, PostgresWinnerVideoStore, PostgresCreativeStrategyStore, PostgresDesktopRenderJobStore, PostgresDurableMediaAssetCatalog, PostgresPlanRenderJobStore, PostgresRenderSettingsStore, PostgresExternalMediaStagingStore, PostgresFactoryRepository, PostgresMediaAssetCatalog, PostgresRenderWorkerIdentityStore, PostgresProjectArchiveStore, PostgresVariantCreativePackageStore, PostgresVariantFactoryStore, createPostgresPool } from "@koolezt/infrastructure";
+import { PostgresAdResultsStore, PostgresMarketingReviewStore, DesktopCompositionProvider, PostgresAdResearchStore, PostgresBreedArtStore, PostgresBreedAutopilotStore, PostgresBreedClipStore, PostgresBreedVideoStore, PostgresCreativeDnaStore, PostgresWinnerJobStore, PostgresWinnerVideoStore, PostgresCreativeStrategyStore, PostgresDesktopRenderJobStore, PostgresDurableMediaAssetCatalog, PostgresPlanRenderJobStore, PostgresRenderSettingsStore, PostgresExternalMediaStagingStore, PostgresFactoryRepository, PostgresMediaAssetCatalog, PostgresRenderWorkerIdentityStore, PostgresProjectArchiveStore, PostgresVariantCreativePackageStore, PostgresVariantFactoryStore, createPostgresPool } from "@koolezt/infrastructure";
 import { CloudflareAccessVerifier } from "./browser-auth.js";
-import { PlanVideoRenderer, DurableReadyPublisher, FakeExternalMediaDeliveryProvider, FfmpegCreativeDnaPreprocessor, FfprobeMediaInspector, HybridDurableMediaStore, InlineCompositionOutputIngestor, LocalReadyPublisher, LocalStorageProvider, S3DurableMediaStore, S3ExternalMediaDeliveryProvider, StorageBackedMediaInspector } from "@koolezt/media";
-import { ClaudeAdResearchAnalyst, ClaudeBreedResearcher, ClaudeCreativeProvider, CommonsPhotoFinder, GoogleSheetsReader, CreatomateCompositionProvider, HttpMetaAdsGateway, OpenAIAudioTranscriber, CreatomateOutputIngestor, ElevenLabsVoiceProvider, FakeCompositionProvider, OpenAISceneImageProvider, FakeCreativeProvider, FakeVideoGenerationProvider, FakeVoiceProvider, HttpCreatomateTransport, HttpKlingTransport, HttpSeedanceTransport, KlingOutputIngestor, KlingVideoGenerationProvider, OpenAICreativeProvider, OpenAIVoiceProvider, OPENAI_VOICE_DEFAULT_STYLE, RoutedVideoOutputIngestor, SeedanceOutputIngestor, SeedanceVideoGenerationProvider, UnavailableCompositionProvider, UnavailableVideoGenerationProvider } from "@koolezt/providers";
+import { reviewFrameTimes, videoFrame, PlanVideoRenderer, DurableReadyPublisher, FakeExternalMediaDeliveryProvider, FfmpegCreativeDnaPreprocessor, FfprobeMediaInspector, HybridDurableMediaStore, InlineCompositionOutputIngestor, LocalReadyPublisher, LocalStorageProvider, S3DurableMediaStore, S3ExternalMediaDeliveryProvider, StorageBackedMediaInspector } from "@koolezt/media";
+import { ClaudeMarketingManager, ClaudeAdResearchAnalyst, ClaudeBreedResearcher, ClaudeCreativeProvider, CommonsPhotoFinder, GoogleSheetsReader, CreatomateCompositionProvider, HttpMetaAdsGateway, OpenAIAudioTranscriber, CreatomateOutputIngestor, ElevenLabsVoiceProvider, FakeCompositionProvider, OpenAISceneImageProvider, FakeCreativeProvider, FakeVideoGenerationProvider, FakeVoiceProvider, HttpCreatomateTransport, HttpKlingTransport, HttpSeedanceTransport, KlingOutputIngestor, KlingVideoGenerationProvider, OpenAICreativeProvider, OpenAIVoiceProvider, OPENAI_VOICE_DEFAULT_STYLE, RoutedVideoOutputIngestor, SeedanceOutputIngestor, SeedanceVideoGenerationProvider, UnavailableCompositionProvider, UnavailableVideoGenerationProvider } from "@koolezt/providers";
 import type { ClaudeEffort } from "@koolezt/providers";
 import { placePhotoFramer } from "./place-photo-frame.js";
 
@@ -173,8 +176,10 @@ export function createRuntime(env = process.env) {
     if (bytes.byteLength > metaVideoMaxBytes) throw new DomainError("META_VIDEO_TOO_LARGE", "The Meta video is larger than the configured limit.");
     return bytes;
   };
-  const metaWinners = env.META_ADS_ACCESS_TOKEN && env.META_AD_ACCOUNT_IDS
-    ? new MetaWinnerService({ gateway: new HttpMetaAdsGateway({ accessToken: env.META_ADS_ACCESS_TOKEN, accountIds: env.META_AD_ACCOUNT_IDS.split(","), apiVersion: env.META_GRAPH_API_VERSION ?? "v24.0" }), dna: creativeDnaService, repository: creativeDna, storage, downloadVideo: downloadMetaVideo })
+  // One read-only Meta client (ads_read) for imported winners and for the results of ads that run our videos.
+  const metaAds = env.META_ADS_ACCESS_TOKEN && env.META_AD_ACCOUNT_IDS ? new HttpMetaAdsGateway({ accessToken: env.META_ADS_ACCESS_TOKEN, accountIds: env.META_AD_ACCOUNT_IDS.split(","), apiVersion: env.META_GRAPH_API_VERSION ?? "v24.0" }) : undefined;
+  const metaWinners = metaAds
+    ? new MetaWinnerService({ gateway: metaAds, dna: creativeDnaService, repository: creativeDna, storage, downloadVideo: downloadMetaVideo })
     : undefined;
   // Videos are voiced here, then rendered by the PC render worker when it is online; otherwise on this server at the lowest priority, two threads at most.
   // OpenAI images: GPT-Image-2.5 Flare at low quality (the owner's choice, 2026-12-12). Ad scene images and breed paper
@@ -238,8 +243,31 @@ export function createRuntime(env = process.env) {
     ...(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID ? { notifier: new TelegramNotifier({ token: env.TELEGRAM_BOT_TOKEN, chatId: env.TELEGRAM_CHAT_ID }) } : {}),
     log: (message, data) => console.info(message, data)
   });
+  // Ad results (read-only, daily) and the Marketing Manager (paid Claude review, only on a click).
+  const adResults = new AdResultsService({
+    store: new PostgresAdResultsStore(pool),
+    ...(metaAds ? { reader: metaAds } : {}),
+    ...(publisher ? { publishedVideos: async () => (await publisher.kcfAdVideos()).flatMap((row) => /^cf-video:[0-9a-f-]{36}$/.test(row.ref) ? [{ videoId: row.ref.slice(9), facebookVideoId: row.facebookVideoId }] : []) } : {})
+  });
+  const ffmpegPath = env.FFMPEG_PATH ?? "ffmpeg";
+  const videoStills = async (video: { outputAssetId?: string; durationMs?: number }) => {
+    const asset = await storage.getAsset(video.outputAssetId!);
+    const root = await mkdtemp(join(tmpdir(), "koolezt-manager-"));
+    try {
+      const path = join(root, "video.mp4");
+      await writeFile(path, await storage.read(asset.storageKey));
+      const frames = [];
+      for (const atMs of reviewFrameTimes(video.durationMs ?? 15_000)) frames.push({ atMs, jpeg: await videoFrame(ffmpegPath, path, atMs) });
+      return frames;
+    } finally { await rm(root, { recursive: true, force: true }); }
+  };
+  const marketingManager = new MarketingManagerService({
+    store: new PostgresMarketingReviewStore(pool), videos: winnerVideoStore, products: service,
+    ...(env.ANTHROPIC_API_KEY ? { agent: new ClaudeMarketingManager({ apiKey: env.ANTHROPIC_API_KEY, model: env.CLAUDE_MANAGER_MODEL ?? "claude-opus-5-5", effort: claudeEffort("CLAUDE_MANAGER_EFFORT", "medium") }), frames: videoStills } : {}),
+    results: (ids) => adResults.byVideo(ids)
+  });
   return {
-    adResearch,
+    adResearch, adResults, marketingManager,
     breedVideos,
     breedPapercut,
     breedAutopilot,

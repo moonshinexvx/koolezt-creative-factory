@@ -411,3 +411,4 @@ export { HybridDurableMediaStore } from "./durable-media.js";
 export { audioFilterGraph, buildLoudnessMeasureArguments, buildPlanVideoArguments, defaultRenderFontPath, easeExpression, filterPath, foregroundBox, motionExpressions, parseLoudness, planTimeline, PLAN_VIDEO_ENCODERS, PLAN_VIDEO_FPS, PLAN_VIDEO_HEIGHT, PLAN_VIDEO_WIDTH, PlanVideoRenderer, voiceTempoFor, wrapText } from "./plan-video-renderer.js";
 export type { LoudnessMeasurement, PlanVideoEncoder } from "./plan-video-renderer.js";
 export type { PlanRenderInput, PlanRenderScene } from "./plan-video-renderer.js";
+export { reviewFrameTimes, videoFrame } from "./video-frames.js";

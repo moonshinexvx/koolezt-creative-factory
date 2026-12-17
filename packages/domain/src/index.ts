@@ -1649,3 +1649,96 @@ export class DomainError extends Error {
     this.name = "DomainError";
   }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Marketing Manager (2026-12-17): reviews a product's finished ad videos and picks the ones to run first, and the
+// Meta results of the ads that run them (read-only, matched through Publisher's hidden Page videos).
+
+/** Results of one Meta ad that runs a Creative Factory video: lifetime totals and the last 7 days. */
+export type VideoAdResult = Readonly<{
+  adId: string; videoId: string; accountId: string; adName: string; campaignName?: string; adsetName?: string; status?: string; currency?: string;
+  lifetime: MetaAdMetrics; last7Days?: MetaAdMetrics; dateStart?: string; dateEnd?: string; syncedAt: string;
+}>;
+/** One ad that uses a given Page post (pageId_postId) as its creative. */
+export type AdUsingPost = Readonly<{ adId: string; adName: string; storyId: string; status?: string; campaignName?: string; adsetName?: string }>;
+/** Read-only Meta access for ad results; it never creates or edits ads. */
+export interface AdResultsReader {
+  readonly accountIds: readonly string[];
+  /** Ads in one account whose creative is one of these Page posts. */
+  adsForPosts(accountId: string, storyIds: ReadonlySet<string>): Promise<readonly AdUsingPost[]>;
+  /** Totals per ad, over the ad's whole life or the last 7 days. */
+  adTotals(accountId: string, adIds: readonly string[], window: "LIFETIME" | "LAST_7_DAYS"): Promise<readonly MetaAdSummary[]>;
+  /** "<pageId>_<postId>" of a hidden Page video, or undefined when Meta does not say. */
+  videoStoryId(facebookVideoId: string): Promise<string | undefined>;
+}
+/** Creative Factory ad videos Publisher posted as hidden Page videos. */
+export type PublishedAdVideo = Readonly<{ videoId: string; facebookVideoId: string }>;
+export type AdResultsSync = Readonly<{ syncedAt: string; ok: boolean; error?: string; ads: number; videos: number }>;
+export interface AdResultsRepository {
+  /** Stores the latest results of these ads (by ad id); ads not in the list keep their last results. */
+  saveResults(results: readonly VideoAdResult[]): Promise<void>;
+  resultsForVideos(videoIds: readonly string[]): Promise<readonly VideoAdResult[]>;
+  /** Known Page post ids of hidden Facebook videos, so each is looked up once. */
+  storyIds(): Promise<ReadonlyMap<string, string>>;
+  saveStoryId(facebookVideoId: string, videoId: string, storyId: string): Promise<void>;
+  lastSync(): Promise<AdResultsSync | undefined>;
+  saveSync(sync: AdResultsSync): Promise<void>;
+}
+
+/** Totals of several ads' metrics; rates are worked out again from the totals, never averaged. */
+export function combineAdMetrics(list: readonly MetaAdMetrics[]): MetaAdMetrics | undefined {
+  if (!list.length) return undefined;
+  const sum = (key: keyof MetaAdMetrics) => list.reduce((total, item) => total + (item[key] ?? 0), 0);
+  const has = (key: keyof MetaAdMetrics) => list.some((item) => item[key] !== undefined);
+  const round = (value: number, digits: number) => Math.round(value * 10 ** digits) / 10 ** digits;
+  const ratio = (top: number, bottom: number, digits = 4) => (bottom ? round(top / bottom, digits) : undefined);
+  const spend = round(sum("spend"), 2), impressions = sum("impressions"), linkClicks = sum("linkClicks"), purchases = sum("purchases"), purchaseValue = round(sum("purchaseValue"), 2);
+  const views = has("threeSecondViews") ? sum("threeSecondViews") : undefined, thru = has("thruPlays") ? sum("thruPlays") : undefined;
+  const values: Record<string, number | undefined> = {
+    spend, impressions, linkClicks, purchases, purchaseValue, threeSecondViews: views, thruPlays: thru,
+    linkCtr: ratio(linkClicks, impressions), cpc: ratio(spend, linkClicks, 2), cpm: impressions ? round((spend / impressions) * 1000, 2) : undefined,
+    cpa: ratio(spend, purchases, 2), roas: ratio(purchaseValue, spend, 2),
+    hookRate: views !== undefined ? ratio(views, impressions) : undefined, holdRate: views !== undefined && thru !== undefined ? ratio(thru, views) : undefined
+  };
+  return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined)) as MetaAdMetrics;
+}
+
+export const MANAGER_VERDICTS = ["RUN", "MAYBE", "SKIP"] as const;
+export type ManagerVerdict = (typeof MANAGER_VERDICTS)[number];
+export const MANAGER_CHECKS = ["hook", "product", "message", "watchability", "risk"] as const;
+export type ManagerCheck = (typeof MANAGER_CHECKS)[number];
+/** The Marketing Manager's notes on one finished video (kept per video file, so a later review reuses them). */
+export type VideoManagerNotes = Readonly<{
+  verdict: ManagerVerdict; score: number; angle: string; summary: string;
+  /** STRONG, OK or WEAK per check. */
+  checks: Readonly<Record<ManagerCheck, "STRONG" | "OK" | "WEAK">>;
+  strengths: readonly string[]; mustFix: readonly string[]; shouldFix: readonly string[];
+}>;
+/** The Marketing Manager's choice for a product: what to run first, how to group it, what to pause or drop. */
+export type ManagerPicks = Readonly<{
+  summary: string;
+  runFirst: readonly Readonly<{ videoId: string; reason: string }>[];
+  adSets: readonly Readonly<{ name: string; idea: string; videoIds: readonly string[] }>[];
+  pause: readonly Readonly<{ videoId: string; reason: string }>[];
+  skip: readonly Readonly<{ videoId: string; reason: string }>[];
+}>;
+export type MarketingReviewStatus = "PENDING" | "RUNNING" | "READY" | "FAILED";
+export type MarketingReviewUsage = Readonly<{ model: string; inputTokens: number; outputTokens: number; costUsd: number; videosReviewed: number; videosReused: number }>;
+export type MarketingReview = Readonly<{
+  id: string; productId: string; status: MarketingReviewStatus; pickCount: number; videoIds: readonly string[];
+  notes?: Readonly<Record<string, VideoManagerNotes>>; picks?: ManagerPicks; usage?: MarketingReviewUsage;
+  error?: string; requestedBy: string; createdAt: string; updatedAt: string;
+}>;
+export interface MarketingReviewRepository {
+  create(review: MarketingReview): Promise<MarketingReview>;
+  get(id: string): Promise<MarketingReview>;
+  listForProduct(productId: string, limit: number): Promise<readonly MarketingReview[]>;
+  /** The oldest waiting review, now RUNNING. */
+  claimNext(timestamp: string): Promise<MarketingReview | undefined>;
+  save(review: MarketingReview): Promise<MarketingReview>;
+  /** Reviews cut off by a restart become FAILED (never repeated: they are paid calls). */
+  failInterrupted(timestamp: string): Promise<number>;
+  /** Notes kept per video file. */
+  notesFor(videoId: string, outputAssetId: string): Promise<VideoManagerNotes | undefined>;
+  saveNotes(videoId: string, outputAssetId: string, notes: VideoManagerNotes, model: string, timestamp: string): Promise<void>;
+}

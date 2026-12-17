@@ -144,6 +144,33 @@ const runAutopilot = async () => {
 const autopilotTimer = setInterval(() => void papercutStart.then(runAutopilot), Number(process.env.BREED_AUTOPILOT_POLL_MS ?? "60000"));
 autopilotTimer.unref();
 
+// Marketing Manager: a review starts only from a click in the app (paid); one at a time. One cut off by a restart is
+// failed, not repeated; videos it already reviewed keep their notes, so asking again pays only for the rest.
+let managerRunning = false;
+const runManager = async () => {
+  if (managerRunning || stopping) return;
+  managerRunning = true;
+  try { while (!stopping && await runtime.marketingManager.runNext()) { /* one review at a time */ } }
+  catch (error) { console.error("marketing manager failed", { errorName: error instanceof Error ? error.name : "UnknownError" }); }
+  finally { managerRunning = false; }
+};
+const managerStart = runtime.marketingManager.failInterrupted()
+  .then((count) => { if (count) console.log("marketing reviews stopped by a restart", { count }); })
+  .catch(() => undefined);
+const managerTimer = setInterval(() => void managerStart.then(runManager), Number(process.env.MARKETING_MANAGER_POLL_MS ?? "10000"));
+managerTimer.unref();
+
+// Ad results: once a day, the Meta results of the ads that run our videos (read-only, free).
+const syncAdResults = async () => {
+  if (!runtime.adResults.configured || stopping) return;
+  const result = await runtime.adResults.sync().catch(() => undefined);
+  if (result) console.info("ad results synced", result.ok ? { ads: result.ads, videos: result.videos } : { error: result.error });
+};
+const adResultsFirstRun = setTimeout(() => void syncAdResults(), 5 * 60_000);
+adResultsFirstRun.unref();
+const adResultsTimer = setInterval(() => void syncAdResults(), Number(process.env.AD_RESULTS_SYNC_MS ?? "86400000"));
+adResultsTimer.unref();
+
 let stopping = false;
 const shutdown = async () => {
   if (stopping) return;
@@ -158,8 +185,11 @@ const shutdown = async () => {
   clearInterval(breedTimer);
   clearInterval(papercutTimer);
   clearInterval(autopilotTimer);
+  clearInterval(managerTimer);
+  clearTimeout(adResultsFirstRun);
+  clearInterval(adResultsTimer);
   // Let a running job finish its current step before closing the database pool.
-  while (jobLoopRunning || researchRunning || breedRunning || papercutRunning) await new Promise((resolve) => setTimeout(resolve, 250));
+  while (jobLoopRunning || researchRunning || breedRunning || papercutRunning || managerRunning) await new Promise((resolve) => setTimeout(resolve, 250));
   await runtime.pool.end();
 };
 process.once("SIGTERM", () => void shutdown());
