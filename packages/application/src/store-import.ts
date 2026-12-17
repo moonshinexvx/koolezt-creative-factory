@@ -152,9 +152,10 @@ export class StoreProductImporter {
   /**
    * Makes the product's store photos match the store again (new or replaced mockups, new order, photos taken down).
    * A store photo already on the product (same file and version) is reused, not downloaded again; photos the owner
-   * uploaded are kept, and an uploaded main photo stays first. Name, description, facts and notes are not touched.
+   * uploaded are kept, and an uploaded main photo stays first. Name, description, facts and notes are not touched:
+   * the store's current description and facts are returned as `store`, for the owner to compare and take what they want.
    */
-  async resync(productId: string): Promise<Readonly<{ product: Product; photosAdded: number; photosRemoved: number; photosKept: number }>> {
+  async resync(productId: string): Promise<Readonly<{ product: Product; photosAdded: number; photosRemoved: number; photosKept: number; store: Readonly<{ description: string; facts: readonly ProductClaim[] }> }>> {
     const existing = await this.d.catalog.getProduct(productId);
     const host = this.d.allowedHosts[0];
     if (!host) throw new DomainError("STORE_IMPORT_URL_INVALID", "No store is set up for imports (PRODUCT_IMPORT_HOSTS).");
@@ -181,6 +182,7 @@ export class StoreProductImporter {
       ...(existing.creativeNotes ? { creativeNotes: existing.creativeNotes } : {}), assets
     });
     const kept = photos.length - added;
-    return { product, photosAdded: added, photosRemoved: fromStore.size - kept, photosKept: kept };
+    const store = { description: (htmlToText(source.body_html ?? "") || decode(source.title!)).slice(0, 5_000), facts: factsFrom(source) };
+    return { product, photosAdded: added, photosRemoved: fromStore.size - kept, photosKept: kept, store };
   }
 }

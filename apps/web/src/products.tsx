@@ -1,6 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
 import { api } from "./api.js";
 import { MakeVideos } from "./make-videos.js";
+import { storeTextChanges, type TextChanges } from "./store-text.js";
 
 type Draft = { name: string; description: string; facts: string; defaultCta: string; neverChange: string; customersCanChange: string; focus: string };
 const emptyDraft: Draft = { name: "", description: "", facts: "", defaultCta: "Shop now", neverChange: "", customersCanChange: "", focus: "" };
@@ -17,8 +18,8 @@ function draftFrom(product: any): Draft {
 }
 
 /** Builds the product API body; existing claim kinds and photos are kept, look rules are saved only when both lists are filled. */
-function productBody(draft: Draft, existing?: any, assets?: readonly any[]) {
-  const previousKind = new Map((existing?.claims ?? []).map((claim: any) => [claim.text, claim.kind]));
+function productBody(draft: Draft, existing?: any, assets?: readonly any[], kinds?: ReadonlyMap<string, string>) {
+  const previousKind = new Map<string, string>([...(existing?.claims ?? []).map((claim: any) => [claim.text, claim.kind] as [string, string]), ...(kinds ?? [])]);
   const neverChange = lines(draft.neverChange);
   const customersCanChange = lines(draft.customersCanChange);
   return {
@@ -38,16 +39,20 @@ export function ProductsPage({ sidebar, products, onChanged, isOwner }: Readonly
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [importUrl, setImportUrl] = useState("");
+  // The store's newer text after a resync, and which parts the owner ticked to take.
+  const [changes, setChanges] = useState<TextChanges | undefined>();
+  const [pick, setPick] = useState<{ description: boolean; added: Set<string>; gone: Set<string> }>({ description: false, added: new Set(), gone: new Set() });
+  const [storeKinds, setStoreKinds] = useState<Map<string, string>>(new Map());
   const fileInput = useRef<HTMLInputElement>(null);
   const selected = creating ? undefined : products.find((product) => product.id === selectedId);
-  const open = (product: any) => { setCreating(false); setSelectedId(product.id); setDraft(draftFrom(product)); setError(""); setNotice(""); };
+  const open = (product: any) => { setCreating(false); setSelectedId(product.id); setDraft(draftFrom(product)); setError(""); setNotice(""); setChanges(undefined); };
   const run = async (action: () => Promise<void>, failure: string) => {
     setWorking(true); setError(""); setNotice("");
     try { await action(); } catch (reason) { setError(reason instanceof Error ? reason.message : failure); } finally { setWorking(false); }
   };
   const save = () => run(async () => {
     if (!draft.name.trim() || !draft.description.trim()) throw new Error("Give the product a name and a short description.");
-    if (selected) await api(`/api/products/${selected.id}`, "PUT", productBody(draft, selected));
+    if (selected) await api(`/api/products/${selected.id}`, "PUT", productBody(draft, selected, undefined, storeKinds));
     else { const created = await api("/api/products", "POST", productBody(draft)); setSelectedId(created.id); setCreating(false); }
     await onChanged();
     setNotice("Saved.");
@@ -65,7 +70,10 @@ export function ProductsPage({ sidebar, products, onChanged, isOwner }: Readonly
     const result = await api(`/api/products/${selected.id}/resync`, "POST", {});
     await onChanged();
     const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-    setNotice(`Synced with the store: ${count(result.photosAdded, "new photo")}, ${count(result.photosKept, "photo")} unchanged, ${count(result.photosRemoved, "photo")} no longer on the store removed. Name, description and facts were not changed.`);
+    const found = result.store ? storeTextChanges(result.product, result.store) : undefined;
+    setChanges(found);
+    if (found) setPick({ description: Boolean(found.description), added: new Set(found.added.map((fact) => fact.text)), gone: new Set(found.gone) });
+    setNotice(`Synced with the store: ${count(result.photosAdded, "new photo")}, ${count(result.photosKept, "photo")} unchanged, ${count(result.photosRemoved, "photo")} no longer on the store removed. ${found ? "The store's text has changed: see below." : "The description and facts match the store."}`);
   }, "Could not sync with the store.");
   // Hides the product everywhere; videos already made keep working.
   const remove = () => run(async () => {
@@ -91,6 +99,25 @@ export function ProductsPage({ sidebar, products, onChanged, isOwner }: Readonly
   const updateAssets = (assets: readonly any[]) => run(async () => { await api(`/api/products/${selected.id}`, "PUT", productBody(draftFrom(selected), selected, assets)); await onChanged(); }, "Could not update the photos.");
   const field = (key: keyof Draft, label: string, rows = 0, hint = "") => <label>{label}{hint && <small className="muted">{hint}</small>}{rows ? <textarea rows={Math.min(24, Math.max(rows, draft[key].split("\n").length + 1, Math.ceil(draft[key].length / 90) + 1))} value={draft[key]} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} /> : <input value={draft[key]} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} />}</label>;
   const photos = (selected?.assets ?? []).filter((asset: any) => asset.kind === "IMAGE");
+  // Puts the ticked store text into the form; nothing is saved until "Save changes".
+  const takeStoreText = () => {
+    if (!changes) return;
+    const facts = lines(draft.facts).filter((text) => !pick.gone.has(text));
+    const added = changes.added.filter((fact) => pick.added.has(fact.text));
+    setDraft({ ...draft, ...(pick.description && changes.description ? { description: changes.description } : {}), facts: [...facts, ...added.map((fact) => fact.text)].join("\n") });
+    setStoreKinds(new Map([...storeKinds, ...added.map((fact) => [fact.text, fact.kind] as [string, string])]));
+    setChanges(undefined);
+    setNotice("The store's text is in the form below. Check it, then click Save changes. Scripts written before keep the old text: start a new creative brief after saving.");
+  };
+  const toggle = (key: "added" | "gone", text: string) => setPick((current) => { const next = new Set(current[key]); if (next.has(text)) next.delete(text); else next.add(text); return { ...current, [key]: next }; });
+  const storeBox = changes && selected && <section className="card store-changes"><h3>The store's text has changed</h3>
+    <p className="muted">Tick what to take from the store. It goes into the form below; nothing is saved until you click <b>Save changes</b>.</p>
+    {changes.description && <label className="store-change"><input type="checkbox" checked={pick.description} onChange={(event) => setPick({ ...pick, description: event.target.checked })} /> <span><b>Use the store's description</b>
+      <span className="store-text-pair"><span><small className="muted">Now</small><span className="store-old">{selected.description}</span></span><span><small className="muted">On the store</small><span className="store-new">{changes.description}</span></span></span></span></label>}
+    {changes.added.length > 0 && <><h4>New facts on the store: add</h4>{changes.added.map((fact) => <label key={fact.text} className="store-change"><input type="checkbox" checked={pick.added.has(fact.text)} onChange={() => toggle("added", fact.text)} /> <span className="store-new">{fact.text}</span></label>)}</>}
+    {changes.gone.length > 0 && <><h4>Facts no longer on the store: remove</h4><p className="muted small">Untick a fact you added yourself and want to keep.</p>{changes.gone.map((text) => <label key={text} className="store-change"><input type="checkbox" checked={pick.gone.has(text)} onChange={() => toggle("gone", text)} /> <span className="store-old">{text}</span></label>)}</>}
+    <div className="winner-actions"><button className="primary" onClick={takeStoreText}>Put the ticked text in the form</button><button onClick={() => setChanges(undefined)}>Keep my text</button></div>
+  </section>;
 
   const list = <aside className="project-browser winner-library">
     <div className="project-browser-header"><h2>Products</h2><button className="primary" onClick={() => { setCreating(true); setDraft(emptyDraft); setError(""); setNotice(""); }}>+ Add product</button></div>
@@ -107,6 +134,7 @@ export function ProductsPage({ sidebar, products, onChanged, isOwner }: Readonly
     {notice && <p className="notice" role="status">{notice}</p>}
     {/* Making videos is the main job here, so it comes first; the product details and photos follow. */}
     {selected && <MakeVideos key={`${selected.id}:${photos.length}`} productId={selected.id} reportReady={photos.length > 0} />}
+    {storeBox}
     <section className="card product-form"><h2>{selected ? selected.name : "Add a product"}</h2>
       <p className="muted">The AI only uses what you write here: facts are the only claims new videos may make, and the photos are the only images they show.</p>
       {field("name", "Product name")}
@@ -117,7 +145,7 @@ export function ProductsPage({ sidebar, products, onChanged, isOwner }: Readonly
       <h4>Product look rules (optional)</h4>
       <div className="form-grid two">{field("neverChange", "Never change (one per line)", 4, "e.g. Vertical sign shape, house number in the middle")}{field("customersCanChange", "Customers can change (one per line)", 4, "e.g. Pet design, house number, street name")}</div>
       <div className="winner-actions"><button className="primary" disabled={working} onClick={() => void save()}>{working ? "Saving…" : selected ? "Save changes" : "Create product"}</button>
-        {selected && <button disabled={working} onClick={() => void resync()} title="Get the current photos from the store again">Resync from store</button>}
+        {selected && <button disabled={working} onClick={() => void resync()} title="Get the current photos from the store again, and compare the description and facts with the store">Resync from store</button>}
         {selected && isOwner && <button className="danger" disabled={working} onClick={() => void remove()}>Delete product</button>}</div>
     </section>
     {selected && <section className="card"><h3>Product photos</h3>

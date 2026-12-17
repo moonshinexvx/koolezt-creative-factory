@@ -15,3 +15,13 @@
 .project-list,.winner-list{padding-bottom:max(120px,15vh)}
 .project-browser{overflow:auto}
 .global-sidebar{padding-bottom:max(90px,10vh)}
+
+/* Products: the store's newer text after "Resync from store" */
+.store-changes h4 { margin: 14px 0 6px; }
+.store-change { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0; font-weight: normal; }
+.store-change input { margin-top: 4px; flex: none; width: auto; }
+.store-text-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 6px; }
+.store-text-pair > span { display: flex; flex-direction: column; gap: 4px; white-space: pre-line; max-height: 260px; overflow: auto; }
+.store-old { color: #8a2d2d; text-decoration: line-through; text-decoration-color: rgba(138, 45, 45, .35); }
+.store-new { color: #1f6b3a; }
+@media (max-width: 760px) { .store-text-pair { grid-template-columns: 1fr; } }

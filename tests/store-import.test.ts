@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { CreativeFactoryService, htmlToText, StoreProductImporter } from "@koolezt/application";
 import { InMemoryCreativeStrategyStore, InMemoryFactoryRepository } from "@koolezt/infrastructure";
+import { storeTextChanges } from "../apps/web/src/store-text.js";
 import { FakeCompositionProvider, FakeCreativeProvider, FakeVideoGenerationProvider, FakeVoiceProvider } from "@koolezt/providers";
 import { FakeExternalMediaDeliveryProvider, InlineCompositionOutputIngestor, LocalReadyPublisher, LocalStorageProvider, MetadataMediaInspector } from "@koolezt/media";
 
@@ -93,6 +94,30 @@ describe("product import from the owner's store", () => {
       // An uploaded main photo stays first.
       await s.service.updateProduct(product.id, { ...again.product, assets: [again.product.assets[3]!, ...again.product.assets.slice(0, 3)] });
       expect((await s.importer.resync(product.id)).product.assets[0]!.label).toBe("my-upload.png");
+    } finally { await s.dispose(); }
+  });
+
+  it("resync returns the store's current description and facts without saving them, and the page shows only what changed", async () => {
+    const s = await setup();
+    try {
+      const { product } = await s.importer.import("https://www.koolezt.com/products/dog-address-sign");
+      expect(product.claims.map((claim) => claim.text)).toContain("Laser-cut 16-gauge steel");
+      // the owner adds a fact of their own
+      await s.service.updateProduct(product.id, { ...product, claims: [...product.claims, { kind: "FEATURE", text: "Made in our own workshop" }] });
+      // On the store: the material line was corrected and the description changed.
+      store.current = { product: { ...shopifyProduct.product, body_html: "<p>Show off your dog with a metal sign.</p><ul><li>Laser-cut aluminum</li><li>Weather-resistant powder coat</li><li>🌞 Avoid pressure washers</li></ul>" } };
+      const result = await s.importer.resync(product.id);
+      expect(result.store.description).toBe("Show off your dog with a metal sign.\n• Laser-cut aluminum\n• Weather-resistant powder coat\n• 🌞 Avoid pressure washers");
+      expect(result.store.facts).toEqual([{ kind: "FEATURE", text: 'Available size: 8", 12", 18"' }, { kind: "FEATURE", text: "Laser-cut aluminum" }, { kind: "FEATURE", text: "Weather-resistant powder coat" }, { kind: "RESTRICTION", text: "Avoid pressure washers" }]);
+      // nothing saved
+      expect((await s.service.getProduct(product.id)).description).toBe(product.description);
+      expect((await s.service.getProduct(product.id)).claims.map((claim) => claim.text)).toContain("Laser-cut 16-gauge steel");
+      const changes = storeTextChanges(result.product, result.store)!;
+      expect(changes.description).toBe(result.store.description);
+      expect(changes.added.map((fact) => fact.text)).toEqual(["Laser-cut aluminum"]);
+      expect(changes.gone).toEqual(["Laser-cut 16-gauge steel", "Made in our own workshop"]);
+      // same text (spacing and a final full stop aside): nothing to show
+      expect(storeTextChanges({ description: "A  sign.", claims: [{ text: "Steel." }] }, { description: "A sign.", facts: [{ kind: "FEATURE", text: "steel" }] })).toBeUndefined();
     } finally { await s.dispose(); }
   });
 
