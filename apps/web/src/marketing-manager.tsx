@@ -9,9 +9,11 @@ type Review = {
   notes?: Record<string, Notes>; usage?: { costUsd: number; videosReviewed: number; videosReused: number };
   picks?: { summary: string; runFirst: { videoId: string; reason: string }[]; adSets: { name: string; idea: string; videoIds: string[] }[]; pause: { videoId: string; reason: string }[]; skip: { videoId: string; reason: string }[] };
 };
+type Script = { hookText: string; voiceover: string; ctaText: string; scenes: { caption: string; voiceLine?: string; durationMs: number }[]; adCopy?: { primaryText: string; headline: string } };
+type Fix = { id: string; videoId: string; status: "PENDING" | "RUNNING" | "PROPOSED" | "APPLIED" | "DISCARDED" | "FAILED"; before: Script; after?: Script; changes?: string[]; byHand?: string[]; error?: string; usage?: { costUsd: number }; updatedAt: string };
 type State = {
   configured: { manager: boolean; results: boolean }; estimate: { videos: number; toReview: number; costUsd: number };
-  reviews: Review[]; results: Record<string, Results>; titles?: Record<string, string>; sync?: { syncedAt: string; ok: boolean; error?: string; ads: number; videos: number };
+  reviews: Review[]; results: Record<string, Results>; titles?: Record<string, string>; statuses?: Record<string, string>; fixes?: Fix[]; sync?: { syncedAt: string; ok: boolean; error?: string; ads: number; videos: number };
 };
 
 const money = (value: number | undefined, currency = "USD") => value === undefined ? "–" : new Intl.NumberFormat("en-US", { style: "currency", currency, maximumFractionDigits: value >= 100 ? 0 : 2 }).format(value);
@@ -29,6 +31,59 @@ function ResultsLine({ results }: Readonly<{ results?: Results }>) {
   </span>;
 }
 
+const seconds = (ms: number) => `${Math.round(ms / 100) / 10}s`;
+
+/** One line of the before/after: the old text, and the new text the owner can still change. */
+function Row({ label, before, after, onChange, max, long, changed }: Readonly<{ label: string; before: string; after: string; onChange: (value: string) => void; max: number; long?: boolean; changed: boolean }>) {
+  return <div className={`mm-fix-row${changed ? " changed" : ""}`}>
+    <div className="mm-fix-label">{label}</div>
+    <div className="mm-fix-before">{before || <span className="muted">(empty)</span>}</div>
+    <div className="mm-fix-after">{long
+      ? <textarea value={after} maxLength={max} rows={Math.min(8, Math.max(2, Math.ceil(after.length / 70)))} onChange={(event) => onChange(event.target.value)} />
+      : <input value={after} maxLength={max} onChange={(event) => onChange(event.target.value)} />}</div>
+  </div>;
+}
+
+/** Claude's rewritten script next to the current one. Nothing changes until the owner approves. */
+function FixPanel({ fix, working, onApply, onDiscard }: Readonly<{ fix: Fix; working: boolean; onApply: (after: Script, remake: boolean) => void; onDiscard: () => void }>) {
+  const [draft, setDraft] = useState<Script>(() => structuredClone(fix.after!));
+  const [everything, setEverything] = useState(false);
+  const before = fix.before;
+  const show = (old: string | number | undefined, now: string | number | undefined) => everything || String(old ?? "") !== String(now ?? "");
+  const set = (patch: Partial<Script>) => setDraft((current) => ({ ...current, ...patch }));
+  const setScene = (index: number, patch: Partial<Script["scenes"][number]>) => setDraft((current) => ({ ...current, scenes: current.scenes.map((scene, i) => i === index ? { ...scene, ...patch } : scene) }));
+  const total = (script: Script) => script.scenes.reduce((sum, scene) => sum + scene.durationMs, 0);
+  const ad = draft.adCopy, oldAd = before.adCopy;
+  return <div className="mm-fix">
+    <b>Suggested script changes</b>
+    {fix.changes && fix.changes.length > 0 && <ul className="small">{fix.changes.map((change) => <li key={change}>{change}</li>)}</ul>}
+    {fix.byHand && fix.byHand.length > 0 && <div className="small mm-must"><b>Fix by hand (the script can't):</b> {fix.byHand.join(" · ")}</div>}
+    <div className="mm-fix-grid">
+      <div className="mm-fix-row head"><div /><div>Now</div><div>Suggested (you can edit)</div></div>
+      {show(before.hookText, draft.hookText) && <Row label="On-screen hook" before={before.hookText} after={draft.hookText} max={60} changed={before.hookText !== draft.hookText} onChange={(hookText) => set({ hookText })} />}
+      {show(before.voiceover, draft.voiceover) && <Row label="Voiceover" before={before.voiceover} after={draft.voiceover} max={900} long changed={before.voiceover !== draft.voiceover} onChange={(voiceover) => set({ voiceover })} />}
+      {show(before.ctaText, draft.ctaText) && <Row label="Call to action" before={before.ctaText} after={draft.ctaText} max={40} changed={before.ctaText !== draft.ctaText} onChange={(ctaText) => set({ ctaText })} />}
+      {draft.scenes.map((scene, index) => { const old = before.scenes[index]; return <div key={index} className="mm-fix-scene">
+        {show(old?.caption, scene.caption) && <Row label={`Scene ${index + 1} caption`} before={old?.caption ?? ""} after={scene.caption} max={80} changed={old?.caption !== scene.caption} onChange={(caption) => setScene(index, { caption })} />}
+        {show(old?.voiceLine, scene.voiceLine) && <Row label={`Scene ${index + 1} spoken line`} before={old?.voiceLine ?? ""} after={scene.voiceLine ?? ""} max={300} long changed={(old?.voiceLine ?? "") !== (scene.voiceLine ?? "")} onChange={(voiceLine) => setScene(index, { voiceLine })} />}
+        {show(old?.durationMs, scene.durationMs) && <div className={`mm-fix-row${old?.durationMs !== scene.durationMs ? " changed" : ""}`}>
+          <div className="mm-fix-label">Scene {index + 1} length</div><div className="mm-fix-before">{old ? seconds(old.durationMs) : ""}</div>
+          <div className="mm-fix-after"><input type="number" min={1} max={15} step={0.1} value={scene.durationMs / 1000} onChange={(event) => setScene(index, { durationMs: Math.round(Number(event.target.value) * 1000) })} /> seconds</div>
+        </div>}
+      </div>; })}
+      {ad && show(oldAd?.primaryText, ad.primaryText) && <Row label="Ad primary text" before={oldAd?.primaryText ?? ""} after={ad.primaryText} max={2000} long changed={oldAd?.primaryText !== ad.primaryText} onChange={(primaryText) => set({ adCopy: { ...ad, primaryText } })} />}
+      {ad && show(oldAd?.headline, ad.headline) && <Row label="Ad headline" before={oldAd?.headline ?? ""} after={ad.headline} max={255} changed={oldAd?.headline !== ad.headline} onChange={(headline) => set({ adCopy: { ...ad, headline } })} />}
+    </div>
+    <div className="small muted">Length: {seconds(total(before))} now, {seconds(total(draft))} suggested. <button className="link" onClick={() => setEverything(!everything)}>{everything ? "Show only the changes" : "Show the whole script"}</button></div>
+    <div className="make-controls">
+      <button className="primary" disabled={working} onClick={() => onApply(draft, true)}>Approve and remake the video</button>
+      <button disabled={working} onClick={() => onApply(draft, false)}>Approve only (edit more first)</button>
+      <button className="danger" disabled={working} onClick={onDiscard}>Discard</button>
+    </div>
+    <p className="muted small">Remaking records a new voiceover and makes a new video file; photos, AI images and clips stay. Ads already running keep the old video: send the new one to Publisher for a new ad. Ask the Marketing Manager again afterwards to review the new video.</p>
+  </div>;
+}
+
 /**
  * The Marketing Manager for one product: asks Claude to review the finished videos and pick the ones to run first,
  * and shows the Meta results of the ads that already run them. It only recommends; nothing is posted.
@@ -38,16 +93,17 @@ export function MarketingManager({ productId, productName, titles = {} }: Readon
   const [pickCount, setPickCount] = useState(5);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
-  const [details, setDetails] = useState(false);
+  const [details, setDetails] = useState<boolean | undefined>();
   const load = useCallback(() => api(`/api/marketing?productId=${productId}`).then(setState).catch((reason) => setError(reason instanceof Error ? reason.message : "Could not load the Marketing Manager.")), [productId]);
   useEffect(() => { void load(); }, [load]);
   const latest = state?.reviews[0];
   const busy = latest?.status === "PENDING" || latest?.status === "RUNNING";
+  const fixing = Boolean(state?.fixes?.some((fix) => fix.status === "PENDING" || fix.status === "RUNNING"));
   useEffect(() => {
-    if (!busy) return;
+    if (!busy && !fixing) return;
     const timer = window.setInterval(() => void load(), 6_000);
     return () => window.clearInterval(timer);
-  }, [busy, load]);
+  }, [busy, fixing, load]);
   const run = async (action: () => Promise<unknown>, failure: string) => {
     setWorking(true); setError("");
     try { await action(); await load(); } catch (reason) { setError(reason instanceof Error ? reason.message : failure); } finally { setWorking(false); }
@@ -57,6 +113,23 @@ export function MarketingManager({ productId, productName, titles = {} }: Readon
   const notes = latest?.notes ?? {};
   const verdict = (id: string) => notes[id] ? <span className={`mm-verdict ${notes[id]!.verdict.toLowerCase()}`}>{notes[id]!.verdict} · {notes[id]!.score}/10</span> : null;
   const estimate = state.estimate;
+  const open = details ?? Boolean(state.fixes?.some((fix) => fix.status !== "DISCARDED"));
+  const fixOf = (id: string) => state.fixes?.find((fix) => fix.videoId === id);
+  const STATUS: Record<string, string> = { QUEUED: "waiting to be remade", RENDERING: "being remade", PLANNED: "approved, not remade yet: click Make video on its plan", FAILED: "the remake failed: see its plan" };
+  const fixBox = (id: string, n: Notes) => {
+    const fix = fixOf(id), status = state.statuses?.[id];
+    const canAsk = state.configured.manager && (n.mustFix.length > 0 || n.shouldFix.length > 0) && status !== "QUEUED" && status !== "RENDERING";
+    const ask = <button className="compact" disabled={working} onClick={() => void run(() => api("/api/marketing/fixes", "POST", { videoId: id }), "Could not ask for a fix.")}>Fix the script (about $0.08)</button>;
+    if (fix?.status === "PENDING" || fix?.status === "RUNNING") return <p className="notice small">Claude is rewriting this script… about a minute.</p>;
+    if (fix?.status === "PROPOSED") return <FixPanel key={fix.id} fix={fix} working={working}
+      onApply={(after, remake) => void run(() => api(`/api/marketing/fixes/${fix.id}/apply`, "POST", { after, remake }), "Could not apply the fix.")}
+      onDiscard={() => void run(() => api(`/api/marketing/fixes/${fix.id}/discard`, "POST", {}), "Could not discard the fix.")} />;
+    return <div className="small">
+      {fix?.status === "APPLIED" && <span className="mm-applied">Script fix approved {new Date(fix.updatedAt).toLocaleString()}{status && STATUS[status] ? ` · ${STATUS[status]}` : status === "READY" ? " · remade" : ""}. </span>}
+      {fix?.status === "FAILED" && <span className="error">The script fix failed: {fix.error} </span>}
+      {canAsk && fix?.status !== "APPLIED" && ask}
+    </div>;
+  };
 
   return <section className="card marketing-manager">
     <h3>Marketing Manager{productName ? `: ${productName}` : ""}</h3>
@@ -96,8 +169,8 @@ export function MarketingManager({ productId, productName, titles = {} }: Readon
     </div>}
 
     {latest && Object.keys(notes).length > 0 && <>
-      <button className="compact" onClick={() => setDetails(!details)}>{details ? "Hide the notes on each video" : "Show the notes on each video"}</button>
-      {details && <div className="mm-notes">{latest.videoIds.filter((id) => notes[id]).map((id) => { const n = notes[id]!; return <div key={id} className="mm-note">
+      <button className="compact" onClick={() => setDetails(!open)}>{open ? "Hide the notes on each video" : "Show the notes on each video (and fix their scripts)"}</button>
+      {open && <div className="mm-notes">{latest.videoIds.filter((id) => notes[id]).map((id) => { const n = notes[id]!; return <div key={id} className="mm-note">
         <div><b>{title(id)}</b> {verdict(id)} <span className="muted">· {n.angle}</span></div>
         <div>{n.summary}</div>
         <div className="mm-checks">{Object.entries(n.checks).map(([key, value]) => <span key={key} className={`mm-check ${value.toLowerCase()}`}>{CHECK_LABEL[key] ?? key}: {value}</span>)}</div>
@@ -105,6 +178,7 @@ export function MarketingManager({ productId, productName, titles = {} }: Readon
         {n.mustFix.length > 0 && <div className="small mm-must"><b>Must fix:</b> {n.mustFix.join(" · ")}</div>}
         {n.shouldFix.length > 0 && <div className="small"><b>Should fix:</b> {n.shouldFix.join(" · ")}</div>}
         <div className="small"><ResultsLine results={state.results[id]} /></div>
+        {fixBox(id, n)}
       </div>; })}</div>}
     </>}
   </section>;

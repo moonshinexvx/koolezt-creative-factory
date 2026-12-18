@@ -5,13 +5,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { AdResultsService, MarketingManagerService } from "@koolezt/application";
+import { AdResultsService, MarketingManagerService, normalizeEditedPlan, normalizeScriptText, scriptTextOf } from "@koolezt/application";
 import type { MarketingManagerAgent } from "@koolezt/application";
 import { combineAdMetrics } from "@koolezt/domain";
 import type { AdResultsReader, Product, VideoManagerNotes, WinnerVideo, WinnerVideoBatch } from "@koolezt/domain";
-import { InMemoryAdResultsStore, InMemoryMarketingReviewStore, InMemoryWinnerVideoStore } from "@koolezt/infrastructure";
+import { InMemoryAdResultsStore, InMemoryMarketingReviewStore, InMemoryScriptFixStore, InMemoryWinnerVideoStore } from "@koolezt/infrastructure";
 import { reviewFrameTimes, videoFrame } from "@koolezt/media";
-import { ClaudeMarketingManager, HttpMetaAdsGateway, MANAGER_PICKS_SYSTEM, MANAGER_VIDEO_SYSTEM } from "@koolezt/providers";
+import { ClaudeMarketingManager, HttpMetaAdsGateway, MANAGER_FIX_SYSTEM, MANAGER_PICKS_SYSTEM, MANAGER_VIDEO_SYSTEM } from "@koolezt/providers";
 
 const PRODUCT = "11111111-1111-4111-8111-111111111111";
 const V1 = "aaaaaaaa-0000-4000-8000-000000000001", V2 = "aaaaaaaa-0000-4000-8000-000000000002", V3 = "aaaaaaaa-0000-4000-8000-000000000003";
@@ -224,5 +224,134 @@ describe("stills for the review", () => {
       expect([still[0], still[1]]).toEqual([0xff, 0xd8]);
       await expect(videoFrame(ffmpeg!, join(root, "missing.mp4"), 0)).rejects.toMatchObject({ code: "VIDEO_FRAMES_FAILED" });
     } finally { await rm(root, { recursive: true, force: true }); }
+  });
+});
+
+describe("Marketing Manager script fixes", () => {
+  const scene = (caption: string, durationMs: number, extra: Record<string, unknown> = {}) => ({ photoAssetId: "photo-1", motion: "ZOOM_IN", caption, durationMs, voiceLine: `${caption} line`, sceneImageAssetId: "img-1", ...extra });
+  async function setupFixes(written?: Record<string, unknown>) {
+    const videos = new InMemoryWinnerVideoStore();
+    const at = "2026-12-16T10:00:00.000Z";
+    await videos.createBatch({ id: "bbbbbbbb-0000-4000-8000-000000000001", productId: PRODUCT, requestedCount: 3, targetDurationMs: 15_000, status: "READY", providerMetadata: {}, createdBy: "owner", createdAt: at, updatedAt: at });
+    const plan = { title: "Mom hugs her dog", keepsFromWinner: "", changes: "", hookText: "Slow opening", voiceover: "Old voiceover.", scenes: [scene("One", 7000), scene("Two", 8000)], ctaText: "Shop", adCopy: { primaryTexts: ["Old text"], headlines: ["Old head"], description: "Desc", callToAction: "CUSTOMIZE" } };
+    await videos.saveVideos([{ id: V1, batchId: "bbbbbbbb-0000-4000-8000-000000000001", ordinal: 1, plan: plan as never, status: "READY", outputAssetId: "asset-1", durationMs: 15_000, createdAt: at, updatedAt: at }]);
+    const store = new InMemoryMarketingReviewStore();
+    await store.saveNotes(V1, "asset-1", { ...notes("MAYBE", 5), mustFix: ["Hook is slow"], shouldFix: ["Shorter CTA"] });
+    const fixes = new InMemoryScriptFixStore();
+    const after = { hookText: "Her dog, her names", voiceover: "New voiceover.", ctaText: "Make hers", scenes: [{ caption: "One new", voiceLine: "New line", durationMs: 6000 }, { caption: "Two", durationMs: 9000 }], adCopy: { primaryText: "New text", headline: "New head" } };
+    const agent = { ...fakeAgent(), fixScript: vi.fn(async () => ({ after: (written ?? after) as never, changes: ["Hook names the gift at once"], byHand: ["Scene 2: use a photo where the names show"], usage: { model: "m", inputTokens: 3000, outputTokens: 2500, costUsd: 0.062 } })) };
+    let tick = 0;
+    const now = () => new Date(Date.parse("2026-12-18T01:00:00Z") + (tick++) * 1000);
+    const plans = {
+      editPlan: vi.fn(async (videoId: string, edited: any) => { const v = await videos.getVideo(videoId); const updated = { ...v, plan: edited, status: "PLANNED" as const, updatedAt: now().toISOString() }; await videos.updateVideo(updated); return updated; }),
+      saveAdCopy: vi.fn(async (videoId: string, adCopy: any) => { const v = await videos.getVideo(videoId); const updated = { ...v, plan: { ...v.plan, adCopy } }; await videos.updateVideo(updated); return updated; }),
+      makeVideo: vi.fn(async () => undefined)
+    };
+    const product = { id: PRODUCT, name: "Dog Mom Metal Wall Art", claims: [{ kind: "FEATURE", text: "Laser-cut metal" }] } as unknown as Product;
+    let i = 0;
+    const service = new MarketingManagerService({ store, videos, products: { getProduct: async () => product }, agent, frames: async () => [], fixes, plans, now, id: () => `dddddddd-0000-4000-8000-00000000000${++i}` });
+    return { service, videos, fixes, agent, plans, store };
+  }
+
+  it("writes a fix in the worker from the review's notes, and changes nothing until approved", async () => {
+    const { service, videos, fixes, agent, plans } = await setupFixes();
+    const fix = await service.requestFix(V1, "owner");
+    expect(fix).toMatchObject({ status: "PENDING", before: { hookText: "Slow opening", scenes: [{ caption: "One", durationMs: 7000 }, { caption: "Two" }], adCopy: { primaryText: "Old text" } } });
+    await expect(service.requestFix(V1, "owner")).rejects.toMatchObject({ code: "SCRIPT_FIX_BUSY" });
+    expect(await service.runNextFix()).toBe(true);
+    expect(await service.runNextFix()).toBe(false);
+    const call = (agent.fixScript.mock.calls[0] as any[])[0];
+    expect(call).toMatchObject({ targetDurationMs: 15_000, notes: { mustFix: ["Hook is slow"] }, product: { facts: ["Laser-cut metal"] } });
+    expect(await fixes.get(fix.id)).toMatchObject({ status: "PROPOSED", changes: ["Hook names the gift at once"], byHand: ["Scene 2: use a photo where the names show"], usage: { costUsd: 0.062 } });
+    expect((await videos.getVideo(V1)).plan.hookText).toBe("Slow opening");
+    expect(plans.editPlan).not.toHaveBeenCalled();
+  });
+
+  it("applies the owner's edited version: text and lengths change, photos and images stay, then remakes", async () => {
+    const { service, videos, fixes, plans } = await setupFixes();
+    const fix = await service.requestFix(V1, "owner");
+    await service.runNextFix();
+    const proposed = await fixes.get(fix.id);
+    const edited = { ...proposed.after!, ctaText: "Make hers today" };
+    const applied = await service.applyFix(fix.id, edited, true);
+    expect(applied).toMatchObject({ status: "APPLIED", after: { ctaText: "Make hers today" } });
+    const video = await videos.getVideo(V1);
+    expect(video.plan).toMatchObject({ hookText: "Her dog, her names", voiceover: "New voiceover.", ctaText: "Make hers today", title: "Mom hugs her dog" });
+    expect(video.plan.scenes[0]).toMatchObject({ caption: "One new", voiceLine: "New line", durationMs: 6000, photoAssetId: "photo-1", sceneImageAssetId: "img-1", motion: "ZOOM_IN" });
+    expect(video.plan.scenes[1]!.voiceLine).toBeUndefined(); // the new script has no line there
+    expect(plans.saveAdCopy).toHaveBeenCalledWith(V1, { primaryTexts: ["New text"], headlines: ["New head"], description: "Desc", callToAction: "CUSTOMIZE" });
+    expect(plans.makeVideo).toHaveBeenCalledWith("bbbbbbbb-0000-4000-8000-000000000001", V1);
+    // What approving sends passes the same check as a hand edit, keeping text, lengths, photos and motion.
+    const sent = normalizeEditedPlan(plans.editPlan.mock.calls[0]![1]);
+    expect(sent).toMatchObject({ hookText: "Her dog, her names", ctaText: "Make hers today", scenes: [{ caption: "One new", durationMs: 6000, photoAssetId: "photo-1", motion: "ZOOM_IN", voiceLine: "New line" }, { caption: "Two", durationMs: 9000 }] });
+    await expect(service.applyFix(fix.id, undefined, true)).rejects.toMatchObject({ code: "SCRIPT_FIX_NOT_READY" });
+  });
+
+  it("refuses a fix for a plan changed since, an unreviewed video, bad edits, and can discard or approve without remaking", async () => {
+    const { service, videos, fixes, plans, store } = await setupFixes();
+    const first = await service.requestFix(V1, "owner");
+    await service.runNextFix();
+    await expect(service.applyFix(first.id, { ...(await fixes.get(first.id)).after!, scenes: [] }, false)).rejects.toMatchObject({ code: "SCRIPT_FIX_INVALID" });
+    await expect(service.applyFix(first.id, { ...(await fixes.get(first.id)).after!, voiceover: " " }, false)).rejects.toMatchObject({ code: "SCRIPT_FIX_INVALID" });
+    await expect(service.applyFix(first.id, { ...(await fixes.get(first.id)).after!, scenes: [{ caption: "a", durationMs: 500 }, { caption: "b", durationMs: 9000 }] }, false)).rejects.toMatchObject({ code: "SCRIPT_FIX_INVALID" });
+    // Asking again replaces a waiting proposal.
+    const second = await service.requestFix(V1, "owner");
+    expect((await fixes.get(first.id)).status).toBe("DISCARDED");
+    await service.runNextFix();
+    await videos.updateVideo({ ...(await videos.getVideo(V1)), updatedAt: "2026-12-18T05:00:00.000Z" });
+    await expect(service.applyFix(second.id, undefined, false)).rejects.toMatchObject({ code: "SCRIPT_FIX_OUTDATED" });
+    expect((await service.discardFix(second.id)).status).toBe("DISCARDED");
+    await expect(service.discardFix(second.id)).rejects.toMatchObject({ code: "SCRIPT_FIX_NOT_READY" });
+    // Approve only: the plan changes, no remake.
+    const third = await service.requestFix(V1, "owner");
+    await service.runNextFix();
+    await service.applyFix(third.id, undefined, false);
+    expect(plans.makeVideo).not.toHaveBeenCalled();
+    expect((await videos.getVideo(V1)).status).toBe("PLANNED");
+    expect((await service.fixesFor([V1])).map((fix) => fix.id)).toEqual([third.id]);
+    // A video with no review (or a remade file) cannot be fixed until reviewed.
+    await videos.updateVideo({ ...(await videos.getVideo(V1)), outputAssetId: "asset-new", status: "READY" });
+    await expect(service.requestFix(V1, "owner")).rejects.toMatchObject({ code: "SCRIPT_FIX_NO_REVIEW" });
+    void store;
+  });
+
+  it("records a failed rewrite and a fix cut off by a restart, never repeating them", async () => {
+    const { service, fixes, agent } = await setupFixes();
+    agent.fixScript.mockRejectedValueOnce(new Error("Claude stopped before finishing the review."));
+    const fix = await service.requestFix(V1, "owner");
+    await service.runNextFix();
+    expect(await fixes.get(fix.id)).toMatchObject({ status: "FAILED", error: "Claude stopped before finishing the review." });
+    expect(await service.runNextFix()).toBe(false);
+    const cut = await service.requestFix(V1, "owner");
+    await fixes.claimNext("2026-12-18T02:00:00Z");
+    expect(await service.failInterrupted()).toBe(1);
+    expect((await fixes.get(cut.id)).error).toMatch(/restart/);
+    expect(agent.fixScript).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks edited text: lengths are cut to the limits and the scene count must match", () => {
+    const text = normalizeScriptText({ hookText: "h".repeat(90), voiceover: "  spoken   words ", ctaText: "c", scenes: [{ caption: "x".repeat(100), durationMs: 2000 }, { caption: "y", voiceLine: "line", durationMs: 3000 }], adCopy: { primaryText: "p", headline: "" } }, 2);
+    expect(text).toEqual({ hookText: "h".repeat(60), voiceover: "spoken words", ctaText: "c", scenes: [{ caption: "x".repeat(80), durationMs: 2000 }, { caption: "y", voiceLine: "line", durationMs: 3000 }] });
+    expect(() => normalizeScriptText({ voiceover: "v", scenes: [{ caption: "a", durationMs: 2000 }] }, 2)).toThrow(/same scenes/);
+    expect(scriptTextOf({ title: "t", keepsFromWinner: "", changes: "", hookText: "h", voiceover: "v", ctaText: "c", scenes: [{ photoAssetId: "p", motion: "ZOOM_IN", caption: "a", durationMs: 2000 }] } as never)).toEqual({ hookText: "h", voiceover: "v", ctaText: "c", scenes: [{ caption: "a", durationMs: 2000 }] });
+  });
+
+  it("asks Claude with the script, the review and the target length, in a format fixed to the same number of scenes", async () => {
+    const requests: any[] = [];
+    const answer = { hookText: "New hook", voiceover: "New words.", ctaText: "Shop", scenes: [{ caption: "a", voiceLine: "", durationMs: 7000 }, { caption: "b", voiceLine: "l", durationMs: 8000 }], adCopy: { primaryText: "p", headline: "h" }, changes: ["Faster hook"], byHand: [] };
+    const client = { messages: { create: async (request: any) => { requests.push(request); return { content: [{ type: "text", text: JSON.stringify(answer) }], stop_reason: "end_turn", usage: { input_tokens: 4000, output_tokens: 2000 } }; } } } as any;
+    const manager = new ClaudeMarketingManager({ apiKey: "k", model: "claude-opus-5-5" }, client);
+    const plan = { title: "T", keepsFromWinner: "", changes: "", hookText: "Old", voiceover: "Old words.", ctaText: "Buy", scenes: [scene("A", 7000, { shotType: "Close-up of the sign" }), scene("B", 8000)] } as never;
+    const fixed = await manager.fixScript({ product: { name: "Sign", facts: ["Laser-cut metal"] }, plan, targetDurationMs: 15_000, notes: { ...notes("MAYBE", 5), mustFix: ["Slow hook"] } });
+    expect(fixed.after).toEqual({ hookText: "New hook", voiceover: "New words.", ctaText: "Shop", scenes: [{ caption: "a", durationMs: 7000 }, { caption: "b", voiceLine: "l", durationMs: 8000 }], adCopy: { primaryText: "p", headline: "h" } });
+    expect(fixed.usage.costUsd).toBe(0.056);
+    expect(requests[0].system).toBe(MANAGER_FIX_SYSTEM);
+    const schema = requests[0].output_config.format.schema;
+    expect(schema.properties.scenes.description).toMatch(/minItems 2.*maxItems 2/);
+    const brief = JSON.parse(requests[0].messages[0].content[0].text);
+    // An answer with a different number of scenes is rejected on our side.
+    answer.scenes.push({ caption: "c", voiceLine: "", durationMs: 1000 });
+    await expect(manager.fixScript({ product: { name: "Sign", facts: [] }, plan, targetDurationMs: 15_000, notes: notes("MAYBE", 5) })).rejects.toMatchObject({ code: "MARKETING_REVIEW_INVALID" });
+    expect(brief).toMatchObject({ targetSeconds: 15, review: { mustFix: ["Slow hook"] }, script: { onScreenHook: "Old", scenes: [{ scene: 1, shows: "Close-up of the sign", spokenLine: "A line" }, { scene: 2 }], adText: "none yet" } });
   });
 });

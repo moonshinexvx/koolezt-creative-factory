@@ -2450,5 +2450,5 @@ export class CreativeFactoryService {
     };
   }
 }
-export { AdResultsService, MANAGER_COST_CHOICE, MANAGER_COST_PER_VIDEO, MANAGER_MAX_VIDEOS, MANAGER_PICK_MAX, MarketingManagerService } from "./marketing-manager.js";
+export { AdResultsService, MANAGER_COST_CHOICE, MANAGER_COST_FIX, MANAGER_COST_PER_VIDEO, normalizeScriptText, scriptTextOf, MANAGER_MAX_VIDEOS, MANAGER_PICK_MAX, MarketingManagerService } from "./marketing-manager.js";
 export type { ManagerResultsView, ManagerUsage, MarketingManagerAgent, VideoResults } from "./marketing-manager.js";

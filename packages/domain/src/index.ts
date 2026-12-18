@@ -1742,3 +1742,33 @@ export interface MarketingReviewRepository {
   notesFor(videoId: string, outputAssetId: string): Promise<VideoManagerNotes | undefined>;
   saveNotes(videoId: string, outputAssetId: string, notes: VideoManagerNotes, model: string, timestamp: string): Promise<void>;
 }
+
+/** The script text a Marketing Manager fix may change: what the render speaks and shows, and the ad text. Photos, images and clips stay. */
+export type ScriptText = Readonly<{
+  hookText: string; voiceover: string; ctaText: string;
+  scenes: readonly Readonly<{ caption: string; voiceLine?: string; durationMs: number }>[];
+  adCopy?: Readonly<{ primaryText: string; headline: string }>;
+}>;
+/** PENDING -> RUNNING -> PROPOSED (owner approves or discards) -> APPLIED / DISCARDED; FAILED when Claude could not write it. */
+export type ScriptFixStatus = "PENDING" | "RUNNING" | "PROPOSED" | "APPLIED" | "DISCARDED" | "FAILED";
+export type ScriptFix = Readonly<{
+  id: string; videoId: string; status: ScriptFixStatus;
+  /** The plan's updatedAt when the fix was asked for; a fix for a plan changed since is not applied. */
+  basedOn: string;
+  before: ScriptText; after?: ScriptText;
+  /** What was changed and why, in plain words. */
+  changes?: readonly string[];
+  /** Problems a script change cannot solve (for example a photo that hides the product), to fix by hand. */
+  byHand?: readonly string[];
+  usage?: Readonly<{ model: string; inputTokens: number; outputTokens: number; costUsd: number }>; error?: string;
+  requestedBy: string; createdAt: string; updatedAt: string;
+}>;
+export interface ScriptFixRepository {
+  create(fix: ScriptFix): Promise<ScriptFix>;
+  get(id: string): Promise<ScriptFix>;
+  save(fix: ScriptFix): Promise<ScriptFix>;
+  claimNext(timestamp: string): Promise<ScriptFix | undefined>;
+  failInterrupted(timestamp: string): Promise<number>;
+  /** The newest fix of each video. */
+  latestForVideos(videoIds: readonly string[]): Promise<readonly ScriptFix[]>;
+}

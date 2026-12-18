@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { DomainError, MANAGER_CHECKS, MANAGER_VERDICTS } from "@koolezt/domain";
-import type { ManagerPicks, MetaAdMetrics, VideoManagerNotes, VideoPlan } from "@koolezt/domain";
+import type { ManagerPicks, MetaAdMetrics, ScriptText, VideoManagerNotes, VideoPlan } from "@koolezt/domain";
 import { schemaViolation, toClaudeSchema, type ClaudeEffort } from "./claude-creative.js";
 
 // Claude Opus 5.5 list prices (USD per million tokens), for the cost shown on each review.
@@ -37,6 +37,20 @@ pause: videos whose ads are spending without results and should be switched off 
 summary: 2-4 plain sentences for the owner: what to run, why, and what to make next if the set is weak.
 Use only the video ids you were given. Never invent results.`;
 
+export const MANAGER_FIX_SYSTEM = `You are the Marketing Manager of Koolezt, a small US store selling personalized gifts for pet lovers and families. You reviewed one finished short vertical video ad and wrote what must and should be fixed. Now rewrite its script so the remade video fixes those problems.
+
+You get the product's facts, the current script (on-screen hook, voiceover, call to action, each scene's caption, spoken line, length and what the scene shows) and your review.
+
+Rules:
+- Fix every "must fix" item the script can fix, then the "should fix" items. Keep what already works; do not rewrite for the sake of it.
+- Keep the same scenes in the same order: the pictures and clips stay. You may change each scene's caption, spoken line and length (1000-15000 ms). Scene lengths must add up to about the target length.
+- The voiceover is what is spoken, start to finish; keep it speakable in the target length (about 2.5 words a second) and make each scene's spoken line the part of the voiceover heard during that scene.
+- The on-screen hook is at most 60 characters, the call to action at most 40, captions at most 80, the voiceover at most 900.
+- Use only the product facts. Never invent a material, size, price, discount, review or claim.
+- Ad text: one primary text (at most 600 characters) and one headline (at most 60), in the same voice.
+- changes: each change in a few plain words and why (for example "Hook now names the gift in the first second: the review said the opening was slow").
+- byHand: problems a script change cannot solve, such as a photo that hides the product or a scene that needs a different picture, said as a clear instruction. Empty when there are none.`;
+
 const text = (max: number, description?: string) => ({ type: "string", maxLength: max, ...(description ? { description } : {}) });
 const lines = (count: number, max: number) => ({ type: "array", maxItems: count, items: text(max) });
 
@@ -65,6 +79,18 @@ export function managerPicksSchema(videoIds: readonly string[], pickCount: numbe
   } as const;
 }
 
+export function scriptFixSchema(sceneCount: number) {
+  return {
+    type: "object", additionalProperties: false, required: ["hookText", "voiceover", "ctaText", "scenes", "adCopy", "changes", "byHand"],
+    properties: {
+      hookText: text(60), voiceover: text(900), ctaText: text(40),
+      scenes: { type: "array", minItems: sceneCount, maxItems: sceneCount, items: { type: "object", additionalProperties: false, required: ["caption", "voiceLine", "durationMs"], properties: { caption: text(80), voiceLine: text(300), durationMs: { type: "integer", minimum: 1000, maximum: 15000 } } } },
+      adCopy: { type: "object", additionalProperties: false, required: ["primaryText", "headline"], properties: { primaryText: text(600), headline: text(60) } },
+      changes: lines(8, 240), byHand: lines(4, 240)
+    }
+  } as const;
+}
+
 type Usage = { inputTokens: number; outputTokens: number; cacheReadTokens: number };
 export type ManagerCallUsage = Readonly<Usage & { model: string; costUsd: number }>;
 const cost = (usage: Usage) => Math.round(((usage.inputTokens * PRICE_IN + usage.outputTokens * PRICE_OUT + usage.cacheReadTokens * PRICE_CACHE_READ) / 1_000_000) * 10_000) / 10_000;
@@ -79,6 +105,11 @@ export type ManagerVideoInput = Readonly<{
 export type ManagerChoiceInput = Readonly<{
   product: Readonly<{ name: string }>; pickCount: number;
   videos: readonly Readonly<{ videoId: string; title: string; format?: string; hookType?: string; durationMs?: number; notes: VideoManagerNotes; results?: ManagerResults }>[];
+}>;
+
+export type ManagerFixInput = Readonly<{
+  product: Readonly<{ name: string; facts: readonly string[]; focus?: string }>;
+  plan: VideoPlan; targetDurationMs: number; notes: VideoManagerNotes; results?: ManagerResults;
 }>;
 
 /** The Marketing Manager: one Claude call per video (stills + script + results), then one call to choose. Retries are off: each call is paid. */
@@ -129,6 +160,32 @@ export class ClaudeMarketingManager {
     }
     const { value, usage } = await this.call<VideoManagerNotes>(MANAGER_VIDEO_SYSTEM, content, videoNotesSchema, 4_000);
     return { notes: value, usage };
+  }
+
+  /** Rewrites a video's script from the review's notes. Same scenes and pictures; only text and scene lengths change. */
+  async fixScript(input: ManagerFixInput): Promise<Readonly<{ after: ScriptText; changes: readonly string[]; byHand: readonly string[]; usage: ManagerCallUsage }>> {
+    const plan = input.plan;
+    const brief = {
+      product: { name: input.product.name, facts: input.product.facts.slice(0, 40), ...(input.product.focus ? { focus: input.product.focus.slice(0, 600) } : {}) },
+      targetSeconds: input.targetDurationMs / 1000,
+      script: {
+        title: plan.title, angle: plan.angle, format: plan.format, onScreenHook: plan.hookText, voiceover: plan.voiceover, callToAction: plan.ctaText,
+        scenes: plan.scenes.map((scene, index) => ({ scene: index + 1, shows: scene.shotType ?? scene.imagePrompt?.slice(0, 300) ?? "product photo", caption: scene.caption, spokenLine: scene.voiceLine ?? "", durationMs: scene.durationMs })),
+        adText: plan.adCopy ? { primaryText: plan.adCopy.primaryTexts[0] ?? "", headline: plan.adCopy.headlines[0] ?? "" } : "none yet"
+      },
+      review: { verdict: input.notes.verdict, score: input.notes.score, summary: input.notes.summary, checks: input.notes.checks, mustFix: input.notes.mustFix, shouldFix: input.notes.shouldFix, strengths: input.notes.strengths },
+      ...(input.results ? { results: input.results } : {})
+    };
+    const schema = scriptFixSchema(plan.scenes.length);
+    type Answer = { hookText: string; voiceover: string; ctaText: string; scenes: { caption: string; voiceLine: string; durationMs: number }[]; adCopy: { primaryText: string; headline: string }; changes: string[]; byHand: string[] };
+    const { value, usage } = await this.call<Answer>(MANAGER_FIX_SYSTEM, [{ type: "text", text: JSON.stringify(brief) }], schema, 8_000);
+    if (!value.voiceover.trim()) throw new DomainError("MARKETING_REVIEW_INVALID", "Claude returned a script without a voiceover.");
+    const after: ScriptText = {
+      hookText: value.hookText, voiceover: value.voiceover, ctaText: value.ctaText,
+      scenes: value.scenes.map((scene) => ({ caption: scene.caption, ...(scene.voiceLine ? { voiceLine: scene.voiceLine } : {}), durationMs: scene.durationMs })),
+      adCopy: value.adCopy
+    };
+    return { after, changes: value.changes, byHand: value.byHand, usage };
   }
 
   async choose(input: ManagerChoiceInput): Promise<Readonly<{ picks: ManagerPicks; usage: ManagerCallUsage }>> {

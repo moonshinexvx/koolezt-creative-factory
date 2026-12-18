@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import { DomainError } from "@koolezt/domain";
-import type { AdResultsRepository, AdResultsSync, MarketingReview, MarketingReviewRepository, VideoAdResult, VideoManagerNotes } from "@koolezt/domain";
+import type { AdResultsRepository, AdResultsSync, MarketingReview, MarketingReviewRepository, ScriptFix, ScriptFixRepository, VideoAdResult, VideoManagerNotes } from "@koolezt/domain";
 
 // Rows come from pg untyped; each field is read and converted below.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -130,4 +130,71 @@ export class InMemoryAdResultsStore implements AdResultsRepository {
   async saveStoryId(facebookVideoId: string, _videoId: string, storyId: string) { this.stories.set(facebookVideoId, storyId); }
   async lastSync() { return this.sync; }
   async saveSync(sync: AdResultsSync) { this.sync = sync; }
+}
+
+const FIX_INTERRUPTED = "Stopped by a restart. Click Fix the script again.";
+const fixNotFound = () => new DomainError("SCRIPT_FIX_NOT_FOUND", "This script fix was not found.");
+function mapFix(row: Row): ScriptFix {
+  return {
+    id: String(row.id), videoId: String(row.video_id), status: row.status, basedOn: iso(row.based_on), before: row.before,
+    ...(row.after ? { after: row.after } : {}), ...(row.changes ? { changes: row.changes } : {}), ...(row.by_hand ? { byHand: row.by_hand } : {}),
+    ...(row.usage ? { usage: row.usage } : {}), ...(row.error ? { error: String(row.error) } : {}),
+    requestedBy: String(row.requested_by), createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)
+  };
+}
+
+export class PostgresScriptFixStore implements ScriptFixRepository {
+  constructor(private readonly pool: Pool) {}
+  async create(fix: ScriptFix) {
+    const q = await this.pool.query(`INSERT INTO video_script_fixes(id,video_id,status,based_on,before,requested_by,created_at,updated_at) VALUES($1,$2,$3,$4,$5::jsonb,$6,$7,$7) RETURNING *`,
+      [fix.id, fix.videoId, fix.status, fix.basedOn, JSON.stringify(fix.before), fix.requestedBy, fix.createdAt]);
+    return mapFix(q.rows[0]);
+  }
+  async get(id: string) {
+    const row = (await this.pool.query("SELECT * FROM video_script_fixes WHERE id=$1", [id])).rows[0];
+    if (!row) throw fixNotFound();
+    return mapFix(row);
+  }
+  async save(fix: ScriptFix) {
+    const q = await this.pool.query(`UPDATE video_script_fixes SET status=$2,after=$3::jsonb,changes=$4::jsonb,by_hand=$5::jsonb,usage=$6::jsonb,error=$7,updated_at=$8 WHERE id=$1 RETURNING *`,
+      [fix.id, fix.status, json(fix.after), json(fix.changes), json(fix.byHand), json(fix.usage), fix.error?.slice(0, 1000) ?? null, fix.updatedAt]);
+    if (!q.rows[0]) throw fixNotFound();
+    return mapFix(q.rows[0]);
+  }
+  async claimNext(timestamp: string) {
+    const q = await this.pool.query(`UPDATE video_script_fixes SET status='RUNNING',updated_at=$1
+      WHERE id=(SELECT id FROM video_script_fixes WHERE status='PENDING' ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *`, [timestamp]);
+    return q.rows[0] ? mapFix(q.rows[0]) : undefined;
+  }
+  async failInterrupted(timestamp: string) {
+    return (await this.pool.query("UPDATE video_script_fixes SET status='FAILED',error=$2,updated_at=$1 WHERE status='RUNNING'", [timestamp, FIX_INTERRUPTED])).rowCount ?? 0;
+  }
+  async latestForVideos(videoIds: readonly string[]) {
+    if (!videoIds.length) return [];
+    return (await this.pool.query("SELECT DISTINCT ON (video_id) * FROM video_script_fixes WHERE video_id = ANY($1::uuid[]) ORDER BY video_id, created_at DESC", [videoIds])).rows.map(mapFix);
+  }
+}
+
+export class InMemoryScriptFixStore implements ScriptFixRepository {
+  readonly fixes = new Map<string, ScriptFix>();
+  async create(fix: ScriptFix) { this.fixes.set(fix.id, fix); return fix; }
+  async get(id: string) { const found = this.fixes.get(id); if (!found) throw fixNotFound(); return found; }
+  async save(fix: ScriptFix) { if (!this.fixes.has(fix.id)) throw fixNotFound(); this.fixes.set(fix.id, fix); return fix; }
+  async claimNext(timestamp: string) {
+    const next = [...this.fixes.values()].filter((f) => f.status === "PENDING").sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
+    if (!next) return undefined;
+    const running = { ...next, status: "RUNNING" as const, updatedAt: timestamp };
+    this.fixes.set(next.id, running);
+    return running;
+  }
+  async failInterrupted(timestamp: string) {
+    let count = 0;
+    for (const f of this.fixes.values()) if (f.status === "RUNNING") { this.fixes.set(f.id, { ...f, status: "FAILED", error: FIX_INTERRUPTED, updatedAt: timestamp }); count++; }
+    return count;
+  }
+  async latestForVideos(videoIds: readonly string[]) {
+    const latest = new Map<string, ScriptFix>();
+    for (const f of [...this.fixes.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))) if (videoIds.includes(f.videoId)) latest.set(f.videoId, f);
+    return [...latest.values()];
+  }
 }

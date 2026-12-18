@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { combineAdMetrics, DomainError } from "@koolezt/domain";
 import type {
   AdResultsReader, AdResultsRepository, AdResultsSync, ManagerPicks, MarketingReview, MarketingReviewRepository, MetaAdMetrics, Product,
-  PublishedAdVideo, VideoAdResult, VideoManagerNotes, VideoPlan, WinnerVideo, WinnerVideoRepository
+  PublishedAdVideo, ScriptFix, ScriptFixRepository, ScriptText, VideoAdResult, VideoManagerNotes, VideoPlan, WinnerVideo, WinnerVideoRepository
 } from "@koolezt/domain";
 
 const ZERO: MetaAdMetrics = { spend: 0, impressions: 0, linkClicks: 0, purchases: 0, purchaseValue: 0 };
@@ -93,13 +93,46 @@ export type ManagerUsage = Readonly<{ model: string; inputTokens: number; output
 export interface MarketingManagerAgent {
   readonly model: string;
   reviewVideo(input: Readonly<{ product: Readonly<{ name: string; facts: readonly string[]; focus?: string }>; plan: VideoPlan; durationMs?: number; results?: ManagerResultsView; frames: readonly Readonly<{ atMs: number; jpeg: Uint8Array }>[] }>): Promise<Readonly<{ notes: VideoManagerNotes; usage: ManagerUsage }>>;
+  fixScript?(input: Readonly<{ product: Readonly<{ name: string; facts: readonly string[]; focus?: string }>; plan: VideoPlan; targetDurationMs: number; notes: VideoManagerNotes; results?: ManagerResultsView }>): Promise<Readonly<{ after: ScriptText; changes: readonly string[]; byHand: readonly string[]; usage: ManagerUsage }>>;
   choose(input: Readonly<{ product: Readonly<{ name: string }>; pickCount: number; videos: readonly Readonly<{ videoId: string; title: string; format?: string; hookType?: string; durationMs?: number; notes: VideoManagerNotes; results?: ManagerResultsView }>[] }>): Promise<Readonly<{ picks: ManagerPicks; usage: ManagerUsage }>>;
 }
 
 export const MANAGER_MAX_VIDEOS = 30;
 export const MANAGER_PICK_MAX = 10;
 /** Rough cost per call, for the estimate shown before asking (stills + script in, notes out). */
-export const MANAGER_COST_PER_VIDEO = 0.1, MANAGER_COST_CHOICE = 0.05;
+export const MANAGER_COST_PER_VIDEO = 0.1, MANAGER_COST_CHOICE = 0.05, MANAGER_COST_FIX = 0.08;
+
+/** The parts of a plan a script fix may change. */
+export function scriptTextOf(plan: VideoPlan): ScriptText {
+  return {
+    hookText: plan.hookText, voiceover: plan.voiceover, ctaText: plan.ctaText,
+    scenes: plan.scenes.map((scene) => ({ caption: scene.caption, ...(scene.voiceLine ? { voiceLine: scene.voiceLine } : {}), durationMs: scene.durationMs })),
+    ...(plan.adCopy ? { adCopy: { primaryText: plan.adCopy.primaryTexts[0] ?? "", headline: plan.adCopy.headlines[0] ?? "" } } : {})
+  };
+}
+
+/** Checks script text sent back by the page (the owner may have edited it): same scene count, lengths and durations in range. */
+export function normalizeScriptText(value: unknown, sceneCount: number): ScriptText {
+  const raw = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const text = (item: unknown, max: number) => (typeof item === "string" ? item.replace(/\s+/g, " ").trim().slice(0, max) : "");
+  const scenes = Array.isArray(raw.scenes) ? raw.scenes : [];
+  if (scenes.length !== sceneCount) throw new DomainError("SCRIPT_FIX_INVALID", "The fixed script must keep the same scenes.");
+  const voiceover = text(raw.voiceover, 900);
+  if (!voiceover) throw new DomainError("SCRIPT_FIX_INVALID", "The voiceover cannot be empty.");
+  const ad = (raw.adCopy && typeof raw.adCopy === "object" ? raw.adCopy : undefined) as Record<string, unknown> | undefined;
+  const primaryText = text(ad?.primaryText, 2000), headline = text(ad?.headline, 255);
+  return {
+    hookText: text(raw.hookText, 60), voiceover, ctaText: text(raw.ctaText, 40),
+    scenes: scenes.map((item) => {
+      const scene = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+      const durationMs = Number(scene.durationMs);
+      if (!Number.isInteger(durationMs) || durationMs < 1000 || durationMs > 15_000) throw new DomainError("SCRIPT_FIX_INVALID", "Each scene lasts 1 to 15 seconds.");
+      const voiceLine = text(scene.voiceLine, 300);
+      return { caption: text(scene.caption, 80), ...(voiceLine ? { voiceLine } : {}), durationMs };
+    }),
+    ...(primaryText && headline ? { adCopy: { primaryText, headline } } : {})
+  };
+}
 
 /**
  * The Marketing Manager reviews a product's finished ad videos (stills, script, ad text, results) and picks the ones to
@@ -115,6 +148,13 @@ export class MarketingManagerService {
     /** Stills of a finished video (the hook first). */
     frames?: (video: WinnerVideo) => Promise<readonly Readonly<{ atMs: number; jpeg: Uint8Array }>[]>;
     results?: (videoIds: readonly string[]) => Promise<Readonly<Record<string, VideoResults>>>;
+    /** Script fixes: where they are kept, and the video editor that applies an approved one (the same checks as a hand edit). */
+    fixes?: ScriptFixRepository;
+    plans?: Readonly<{
+      editPlan(videoId: string, plan: unknown): Promise<WinnerVideo>;
+      saveAdCopy(videoId: string, adCopy: unknown): Promise<WinnerVideo>;
+      makeVideo(batchId: string, videoId: string): Promise<unknown>;
+    }>;
     now?: () => Date; id?: () => string;
   }>) {}
 
@@ -122,10 +162,13 @@ export class MarketingManagerService {
   get configured() { return Boolean(this.d.agent && this.d.frames); }
 
   /** The product's finished videos, newest first (at most MANAGER_MAX_VIDEOS). */
-  async readyVideos(productId: string): Promise<readonly WinnerVideo[]> {
+  async productVideos(productId: string): Promise<readonly WinnerVideo[]> {
     const batches = (await this.d.videos.listBatches()).filter((batch) => batch.productId === productId);
-    const videos = (await Promise.all(batches.map((batch) => this.d.videos.listVideos(batch.id)))).flat()
-      .filter((video) => video.status === "READY" && video.outputAssetId);
+    return (await Promise.all(batches.map((batch) => this.d.videos.listVideos(batch.id)))).flat();
+  }
+
+  async readyVideos(productId: string): Promise<readonly WinnerVideo[]> {
+    const videos = (await this.productVideos(productId)).filter((video) => video.status === "READY" && video.outputAssetId);
     return videos.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, MANAGER_MAX_VIDEOS);
   }
 
@@ -151,7 +194,91 @@ export class MarketingManagerService {
     return this.d.store.create({ id: (this.d.id ?? randomUUID)(), productId, status: "PENDING", pickCount, videoIds: videos.map((video) => video.id), requestedBy, createdAt: timestamp, updatedAt: timestamp });
   }
 
-  failInterrupted() { return this.d.store.failInterrupted(this.now()); }
+  async failInterrupted() {
+    const reviews = await this.d.store.failInterrupted(this.now());
+    return reviews + (await this.d.fixes?.failInterrupted(this.now()) ?? 0);
+  }
+
+  private fixStore() {
+    if (!this.d.fixes || !this.d.plans || !this.d.agent?.fixScript) throw new DomainError("MARKETING_MANAGER_NOT_CONFIGURED", "Script fixes are not set up on this server.");
+    return this.d.fixes;
+  }
+
+  fixesFor(videoIds: readonly string[]) { return this.d.fixes ? this.d.fixes.latestForVideos(videoIds) : Promise.resolve([]); }
+
+  /** Asks Claude (in the worker; paid) to rewrite a reviewed video's script from the review's notes. Nothing changes until the owner approves. */
+  async requestFix(videoId: string, requestedBy: string): Promise<ScriptFix> {
+    const fixes = this.fixStore();
+    const video = await this.d.videos.getVideo(videoId);
+    if (video.status === "QUEUED" || video.status === "RENDERING") throw new DomainError("VIDEO_BUSY", "This video is being made. Ask for a fix after it finishes.");
+    if (!video.outputAssetId || !(await this.d.store.notesFor(video.id, video.outputAssetId))) throw new DomainError("SCRIPT_FIX_NO_REVIEW", "Ask the Marketing Manager to review this video first.");
+    const [latest] = await fixes.latestForVideos([videoId]);
+    if (latest && (latest.status === "PENDING" || latest.status === "RUNNING")) throw new DomainError("SCRIPT_FIX_BUSY", "Claude is already rewriting this script.");
+    const timestamp = this.now();
+    if (latest?.status === "PROPOSED") await fixes.save({ ...latest, status: "DISCARDED", updatedAt: timestamp });
+    return fixes.create({ id: (this.d.id ?? randomUUID)(), videoId, status: "PENDING", basedOn: video.updatedAt, before: scriptTextOf(video.plan), requestedBy, createdAt: timestamp, updatedAt: timestamp });
+  }
+
+  /** Writes the oldest waiting fix; false when none waits. A failure is recorded, never repeated by itself. */
+  async runNextFix(): Promise<boolean> {
+    const fixes = this.d.fixes;
+    if (!fixes) return false;
+    const fix = await fixes.claimNext(this.now());
+    if (!fix) return false;
+    try {
+      const agent = this.d.agent;
+      if (!agent?.fixScript) throw new DomainError("MARKETING_MANAGER_NOT_CONFIGURED", "Script fixes are not set up on this server.");
+      const video = await this.d.videos.getVideo(fix.videoId);
+      const notes = video.outputAssetId ? await this.d.store.notesFor(video.id, video.outputAssetId) : undefined;
+      if (!notes) throw new DomainError("SCRIPT_FIX_NO_REVIEW", "This video's review is gone. Ask the Marketing Manager again.");
+      const batch = await this.d.videos.getBatch(video.batchId);
+      const product = await this.d.products.getProduct(batch.productId);
+      const found = (await this.d.results?.([video.id]).catch(() => ({} as Readonly<Record<string, VideoResults>>)))?.[video.id];
+      const written = await agent.fixScript({
+        product: { name: product.name, facts: product.claims.map((claim) => claim.text), ...(product.creativeNotes ? { focus: product.creativeNotes } : {}) },
+        plan: video.plan, targetDurationMs: batch.targetDurationMs, notes,
+        ...(found?.ads.length ? { results: { ads: found.ads.length, ...(found.lifetime ? { lifetime: found.lifetime } : {}), ...(found.currency ? { currency: found.currency } : {}) } } : {})
+      });
+      await fixes.save({ ...fix, status: "PROPOSED", after: written.after, changes: written.changes, byHand: written.byHand, usage: written.usage, updatedAt: this.now() });
+    } catch (error) {
+      await fixes.save({ ...fix, status: "FAILED", error: message(error), updatedAt: this.now() });
+    }
+    return true;
+  }
+
+  /** The owner's approval: puts the (possibly edited) script into the plan, and remakes the video when asked. */
+  async applyFix(fixId: string, value: unknown, remake: boolean): Promise<ScriptFix> {
+    const fixes = this.fixStore(), plans = this.d.plans!;
+    const fix = await fixes.get(fixId);
+    if (fix.status !== "PROPOSED") throw new DomainError("SCRIPT_FIX_NOT_READY", "This fix is not waiting for approval.");
+    const video = await this.d.videos.getVideo(fix.videoId);
+    if (video.updatedAt !== fix.basedOn) throw new DomainError("SCRIPT_FIX_OUTDATED", "The plan was changed after this fix was written. Ask for a new fix.");
+    const after = normalizeScriptText(value ?? fix.after, video.plan.scenes.length);
+    const plan = {
+      ...video.plan, hookText: after.hookText, voiceover: after.voiceover, ctaText: after.ctaText,
+      scenes: video.plan.scenes.map((scene, index) => {
+        const changed = after.scenes[index]!;
+        const { voiceLine: _old, ...rest } = scene;
+        void _old;
+        return { ...rest, caption: changed.caption, durationMs: changed.durationMs, ...(changed.voiceLine ? { voiceLine: changed.voiceLine } : {}) };
+      })
+    };
+    await plans.editPlan(video.id, plan);
+    if (after.adCopy) {
+      const old = video.plan.adCopy;
+      await plans.saveAdCopy(video.id, { primaryTexts: [after.adCopy.primaryText], headlines: [after.adCopy.headline], description: old?.description ?? "", callToAction: old?.callToAction ?? "SHOP_NOW" });
+    }
+    const applied = await fixes.save({ ...fix, status: "APPLIED", after, updatedAt: this.now() });
+    if (remake) await plans.makeVideo(video.batchId, video.id);
+    return applied;
+  }
+
+  async discardFix(fixId: string): Promise<ScriptFix> {
+    const fixes = this.fixStore();
+    const fix = await fixes.get(fixId);
+    if (fix.status !== "PROPOSED" && fix.status !== "FAILED") throw new DomainError("SCRIPT_FIX_NOT_READY", "This fix is not waiting for approval.");
+    return fixes.save({ ...fix, status: "DISCARDED", updatedAt: this.now() });
+  }
 
   /** Runs the oldest waiting review; false when none waits. */
   async runNext(): Promise<boolean> {

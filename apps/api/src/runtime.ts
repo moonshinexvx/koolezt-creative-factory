@@ -7,7 +7,7 @@ import { PublisherClient } from "./publisher.js";
 import { TelegramNotifier } from "./telegram.js";
 import { AdResultsService, MarketingManagerService, AdResearchService, BreedAutopilotService, BreedPapercutService, BreedVideoService, CompositionProviderRegistry, landingImage, CreativeDnaService, CreativeFactoryService, CreativeStrategyService, isMetaVideoUrl, MetaWinnerService, StoreProductImporter, VideoProviderRegistry, WinnerJobRunner, WinnerVideoService } from "@koolezt/application";
 import { DomainError } from "@koolezt/domain";
-import { PostgresAdResultsStore, PostgresMarketingReviewStore, DesktopCompositionProvider, PostgresAdResearchStore, PostgresBreedArtStore, PostgresBreedAutopilotStore, PostgresBreedClipStore, PostgresBreedVideoStore, PostgresCreativeDnaStore, PostgresWinnerJobStore, PostgresWinnerVideoStore, PostgresCreativeStrategyStore, PostgresDesktopRenderJobStore, PostgresDurableMediaAssetCatalog, PostgresPlanRenderJobStore, PostgresRenderSettingsStore, PostgresExternalMediaStagingStore, PostgresFactoryRepository, PostgresMediaAssetCatalog, PostgresRenderWorkerIdentityStore, PostgresProjectArchiveStore, PostgresVariantCreativePackageStore, PostgresVariantFactoryStore, createPostgresPool } from "@koolezt/infrastructure";
+import { PostgresAdResultsStore, PostgresMarketingReviewStore, PostgresScriptFixStore, DesktopCompositionProvider, PostgresAdResearchStore, PostgresBreedArtStore, PostgresBreedAutopilotStore, PostgresBreedClipStore, PostgresBreedVideoStore, PostgresCreativeDnaStore, PostgresWinnerJobStore, PostgresWinnerVideoStore, PostgresCreativeStrategyStore, PostgresDesktopRenderJobStore, PostgresDurableMediaAssetCatalog, PostgresPlanRenderJobStore, PostgresRenderSettingsStore, PostgresExternalMediaStagingStore, PostgresFactoryRepository, PostgresMediaAssetCatalog, PostgresRenderWorkerIdentityStore, PostgresProjectArchiveStore, PostgresVariantCreativePackageStore, PostgresVariantFactoryStore, createPostgresPool } from "@koolezt/infrastructure";
 import { CloudflareAccessVerifier } from "./browser-auth.js";
 import { reviewFrameTimes, videoFrame, PlanVideoRenderer, DurableReadyPublisher, FakeExternalMediaDeliveryProvider, FfmpegCreativeDnaPreprocessor, FfprobeMediaInspector, HybridDurableMediaStore, InlineCompositionOutputIngestor, LocalReadyPublisher, LocalStorageProvider, S3DurableMediaStore, S3ExternalMediaDeliveryProvider, StorageBackedMediaInspector } from "@koolezt/media";
 import { ClaudeMarketingManager, ClaudeAdResearchAnalyst, ClaudeBreedResearcher, ClaudeCreativeProvider, CommonsPhotoFinder, GoogleSheetsReader, CreatomateCompositionProvider, HttpMetaAdsGateway, OpenAIAudioTranscriber, CreatomateOutputIngestor, ElevenLabsVoiceProvider, FakeCompositionProvider, OpenAISceneImageProvider, FakeCreativeProvider, FakeVideoGenerationProvider, FakeVoiceProvider, HttpCreatomateTransport, HttpKlingTransport, HttpSeedanceTransport, KlingOutputIngestor, KlingVideoGenerationProvider, OpenAICreativeProvider, OpenAIVoiceProvider, OPENAI_VOICE_DEFAULT_STYLE, RoutedVideoOutputIngestor, SeedanceOutputIngestor, SeedanceVideoGenerationProvider, UnavailableCompositionProvider, UnavailableVideoGenerationProvider } from "@koolezt/providers";
@@ -264,7 +264,13 @@ export function createRuntime(env = process.env) {
   const marketingManager = new MarketingManagerService({
     store: new PostgresMarketingReviewStore(pool), videos: winnerVideoStore, products: service,
     ...(env.ANTHROPIC_API_KEY ? { agent: new ClaudeMarketingManager({ apiKey: env.ANTHROPIC_API_KEY, model: env.CLAUDE_MANAGER_MODEL ?? "claude-opus-5-5", effort: claudeEffort("CLAUDE_MANAGER_EFFORT", "medium") }), frames: videoStills } : {}),
-    results: (ids) => adResults.byVideo(ids)
+    results: (ids) => adResults.byVideo(ids),
+    fixes: new PostgresScriptFixStore(pool),
+    plans: {
+      editPlan: (videoId, plan) => winnerVideos.editPlan(videoId, plan),
+      saveAdCopy: (videoId, adCopy) => winnerVideos.saveAdCopy(videoId, adCopy),
+      makeVideo: (batchId, videoId) => winnerVideos.makeVideos(batchId, [videoId])
+    }
   });
   return {
     adResearch, adResults, marketingManager,

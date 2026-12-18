@@ -149,3 +149,15 @@
 .mm-check.weak { background: #fde8e8; color: #8a2d2d; }
 .mm-must { color: #8a2d2d; }
 .mm-results b { font-weight: 600; }
+.mm-fix { border: 1px solid #c9d6f2; background: #f8faff; border-radius: 6px; padding: 10px; display: grid; gap: 8px; margin-top: 6px; }
+.mm-fix-grid { display: grid; gap: 4px; }
+.mm-fix-row { display: grid; grid-template-columns: 140px 1fr 1fr; gap: 8px; align-items: start; padding: 4px 0; border-top: 1px solid #edf0f5; }
+.mm-fix-row.head { font-weight: 600; font-size: .85em; color: #555; border-top: 0; }
+.mm-fix-row.changed .mm-fix-after textarea, .mm-fix-row.changed .mm-fix-after input { border-color: #3b6fd8; background: #fff; }
+.mm-fix-label { font-size: .85em; color: #555; }
+.mm-fix-before { font-size: .9em; color: #666; white-space: pre-wrap; }
+.mm-fix-after textarea, .mm-fix-after input:not([type=number]) { width: 100%; box-sizing: border-box; font: inherit; }
+.mm-fix-after input[type=number] { width: 70px; }
+.mm-applied { color: #1d6b34; }
+button.link { background: none; border: 0; padding: 0; color: #3b6fd8; cursor: pointer; text-decoration: underline; font: inherit; }
+@media (max-width: 700px) { .mm-fix-row { grid-template-columns: 1fr; } }

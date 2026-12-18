@@ -204,18 +204,36 @@ export function buildServer(runtime: Runtime = createRuntime()) {
   // results of the ads that run them (read-only). Asking is paid, so it is owner-only and runs in the worker.
   app.get("/api/marketing", async (request) => {
     const productId = z.string().uuid().parse((request.query as { productId?: string }).productId);
-    const videos = await runtime.marketingManager.readyVideos(productId);
-    const [estimate, reviews, results, sync] = await Promise.all([
+    const [videos, all] = await Promise.all([runtime.marketingManager.readyVideos(productId), runtime.marketingManager.productVideos(productId)]);
+    const ids = all.map((video) => video.id);
+    const [estimate, reviews, results, sync, fixes] = await Promise.all([
       runtime.marketingManager.estimate(productId), runtime.marketingManager.list(productId),
-      runtime.adResults.byVideo(videos.map((video) => video.id)), runtime.adResults.lastSync()
+      runtime.adResults.byVideo(videos.map((video) => video.id)), runtime.adResults.lastSync(), runtime.marketingManager.fixesFor(ids)
     ]);
-    const titles = Object.fromEntries(videos.map((video) => [video.id, video.plan.title]));
-    return { configured: { manager: runtime.marketingManager.configured, results: runtime.adResults.configured }, estimate, reviews, results, titles, ...(sync ? { sync } : {}) };
+    const titles = Object.fromEntries(all.map((video) => [video.id, video.plan.title]));
+    const statuses = Object.fromEntries(all.map((video) => [video.id, video.status]));
+    return { configured: { manager: runtime.marketingManager.configured, results: runtime.adResults.configured }, estimate, reviews, results, titles, statuses, fixes, ...(sync ? { sync } : {}) };
   });
   app.post("/api/marketing/reviews", async (request) => {
     ownerOnly(request);
     const input = body(z.object({ productId: z.string().uuid(), pickCount: z.number().int().min(1).max(10) }), request.body);
     return runtime.marketingManager.request(input.productId, input.pickCount, actor(request));
+  });
+  // Script fixes: Claude rewrites a reviewed video's script (paid, in the worker); nothing changes until the owner approves.
+  app.post("/api/marketing/fixes", async (request) => {
+    ownerOnly(request);
+    const input = body(z.object({ videoId: z.string().uuid() }), request.body);
+    return runtime.marketingManager.requestFix(input.videoId, actor(request));
+  });
+  app.post("/api/marketing/fixes/:id/apply", async (request) => {
+    ownerOnly(request);
+    const id = z.string().uuid().parse((request.params as { id: string }).id);
+    const input = body(z.object({ after: z.unknown().optional(), remake: z.boolean() }), request.body);
+    return runtime.marketingManager.applyFix(id, input.after, input.remake);
+  });
+  app.post("/api/marketing/fixes/:id/discard", async (request) => {
+    ownerOnly(request);
+    return runtime.marketingManager.discardFix(z.string().uuid().parse((request.params as { id: string }).id));
   });
   app.post("/api/marketing/results/sync", async (request) => {
     ownerOnly(request);

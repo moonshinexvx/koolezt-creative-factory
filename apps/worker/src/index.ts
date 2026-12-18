@@ -155,9 +155,18 @@ const runManager = async () => {
   finally { managerRunning = false; }
 };
 const managerStart = runtime.marketingManager.failInterrupted()
-  .then((count) => { if (count) console.log("marketing reviews stopped by a restart", { count }); })
+  .then((count) => { if (count) console.log("marketing reviews or script fixes stopped by a restart", { count }); })
   .catch(() => undefined);
-const managerTimer = setInterval(() => void managerStart.then(runManager), Number(process.env.MARKETING_MANAGER_POLL_MS ?? "10000"));
+// Script fixes run beside reviews (a long review must not hold up a short fix).
+let fixRunning = false;
+const runFixes = async () => {
+  if (fixRunning || stopping) return;
+  fixRunning = true;
+  try { while (!stopping && await runtime.marketingManager.runNextFix()) { /* one fix at a time */ } }
+  catch (error) { console.error("script fix failed", { errorName: error instanceof Error ? error.name : "UnknownError" }); }
+  finally { fixRunning = false; }
+};
+const managerTimer = setInterval(() => void managerStart.then(() => { void runFixes(); return runManager(); }), Number(process.env.MARKETING_MANAGER_POLL_MS ?? "10000"));
 managerTimer.unref();
 
 // Ad results: once a day, the Meta results of the ads that run our videos (read-only, free).
@@ -189,7 +198,7 @@ const shutdown = async () => {
   clearTimeout(adResultsFirstRun);
   clearInterval(adResultsTimer);
   // Let a running job finish its current step before closing the database pool.
-  while (jobLoopRunning || researchRunning || breedRunning || papercutRunning || managerRunning) await new Promise((resolve) => setTimeout(resolve, 250));
+  while (jobLoopRunning || researchRunning || breedRunning || papercutRunning || managerRunning || fixRunning) await new Promise((resolve) => setTimeout(resolve, 250));
   await runtime.pool.end();
 };
 process.once("SIGTERM", () => void shutdown());
