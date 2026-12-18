@@ -494,7 +494,12 @@ export function MakeVideos({ referenceId, winnerProductId, productId, reportRead
       {referenceId && target && target !== winnerProductId && <p className="muted small">Claude borrows only this winner's style (hook, pacing, shots, voice, call to action). Words, facts and photos come from {productName(target)}.</p>}
     </>}
     {reportReady && <PcRenderer />}
-    {productId && reportReady && <MarketingManager productId={productId} titles={Object.fromEntries(batches.flatMap(({ videos }: any) => videos.map((video: any) => [video.id, video.plan?.title ?? "Untitled video"])))} />}
+    {reportReady && (() => {
+      // On a product page: that product. On a winner page: each product this winner's videos were made for.
+      const titles = Object.fromEntries(batches.flatMap(({ videos }: any) => videos.map((video: any) => [video.id, video.plan?.title ?? "Untitled video"])));
+      const ids: string[] = productId ? [productId] : [...new Set(batches.filter(({ videos }: any) => videos.some((video: any) => video.status === "READY")).map(({ batch }: any) => String(batch.productId)))];
+      return ids.map((id) => <MarketingManager key={id} productId={id} titles={titles} {...(productId ? {} : { productName: productName(id) })} />);
+    })()}
     {error && <p className="error" role="alert">{error}</p>}
     {batches.map(({ batch, videos }) => {
       const chosen = videos.filter((video: any) => selected.includes(video.id));

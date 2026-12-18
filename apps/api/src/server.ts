@@ -209,7 +209,8 @@ export function buildServer(runtime: Runtime = createRuntime()) {
       runtime.marketingManager.estimate(productId), runtime.marketingManager.list(productId),
       runtime.adResults.byVideo(videos.map((video) => video.id)), runtime.adResults.lastSync()
     ]);
-    return { configured: { manager: runtime.marketingManager.configured, results: runtime.adResults.configured }, estimate, reviews, results, ...(sync ? { sync } : {}) };
+    const titles = Object.fromEntries(videos.map((video) => [video.id, video.plan.title]));
+    return { configured: { manager: runtime.marketingManager.configured, results: runtime.adResults.configured }, estimate, reviews, results, titles, ...(sync ? { sync } : {}) };
   });
   app.post("/api/marketing/reviews", async (request) => {
     ownerOnly(request);

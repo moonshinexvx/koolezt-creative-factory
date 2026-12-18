@@ -11,7 +11,7 @@ type Review = {
 };
 type State = {
   configured: { manager: boolean; results: boolean }; estimate: { videos: number; toReview: number; costUsd: number };
-  reviews: Review[]; results: Record<string, Results>; sync?: { syncedAt: string; ok: boolean; error?: string; ads: number; videos: number };
+  reviews: Review[]; results: Record<string, Results>; titles?: Record<string, string>; sync?: { syncedAt: string; ok: boolean; error?: string; ads: number; videos: number };
 };
 
 const money = (value: number | undefined, currency = "USD") => value === undefined ? "–" : new Intl.NumberFormat("en-US", { style: "currency", currency, maximumFractionDigits: value >= 100 ? 0 : 2 }).format(value);
@@ -33,7 +33,7 @@ function ResultsLine({ results }: Readonly<{ results?: Results }>) {
  * The Marketing Manager for one product: asks Claude to review the finished videos and pick the ones to run first,
  * and shows the Meta results of the ads that already run them. It only recommends; nothing is posted.
  */
-export function MarketingManager({ productId, titles }: Readonly<{ productId: string; titles: Readonly<Record<string, string>> }>) {
+export function MarketingManager({ productId, productName, titles = {} }: Readonly<{ productId: string; productName?: string; titles?: Readonly<Record<string, string>> }>) {
   const [state, setState] = useState<State | undefined>();
   const [pickCount, setPickCount] = useState(5);
   const [working, setWorking] = useState(false);
@@ -53,14 +53,14 @@ export function MarketingManager({ productId, titles }: Readonly<{ productId: st
     try { await action(); await load(); } catch (reason) { setError(reason instanceof Error ? reason.message : failure); } finally { setWorking(false); }
   };
   if (!state) return error ? <p className="error">{error}</p> : null;
-  const title = (id: string) => titles[id] ?? "A video no longer in this list";
+  const title = (id: string) => state.titles?.[id] ?? titles[id] ?? "A video no longer in this list";
   const notes = latest?.notes ?? {};
   const verdict = (id: string) => notes[id] ? <span className={`mm-verdict ${notes[id]!.verdict.toLowerCase()}`}>{notes[id]!.verdict} · {notes[id]!.score}/10</span> : null;
   const estimate = state.estimate;
 
   return <section className="card marketing-manager">
-    <h3>Marketing Manager</h3>
-    <p className="muted">Claude reviews every finished video (the first seconds, the product, the message, the risks and, once a video runs, its real Meta results) and picks the ones to run first, spread over different angles. It only recommends: nothing is posted or changed on Meta.</p>
+    <h3>Marketing Manager{productName ? `: ${productName}` : ""}</h3>
+    <p className="muted">Claude reviews every finished video (the first seconds, the product, the message, the risks and, once a video runs, its real Meta results) and picks the ones to run first, spread over different angles. It looks at all of this product's finished videos, from the product page and from every winner. It only recommends: nothing is posted or changed on Meta.</p>
     <div className="mm-sync small">
       {state.configured.results
         ? state.sync
