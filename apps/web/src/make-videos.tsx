@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "./api.js";
-import { MarketingManager } from "./marketing-manager.js";
+import { MarketingManager, PlanReviews } from "./marketing-manager.js";
 import { SendToPublisher } from "./publisher.js";
 
 const motionLabel: Record<string, string> = { ZOOM_IN: "slow zoom in", ZOOM_OUT: "slow zoom out", PAN_LEFT: "pan left", PAN_RIGHT: "pan right", PAN_UP: "pan up", PAN_DOWN: "pan down", DRIFT: "slow drift" };
@@ -396,9 +396,13 @@ function PlanCard({ video, selected, working, onToggle, onEdit, onSceneImages, o
 }
 
 /** Step between the brief and the scripts: the owner reads the director's brief and keeps the angles worth testing. */
-function BriefReview({ batch, working, onApprove, onDiscard }: Readonly<{ batch: any; working: boolean; onApprove: (angleIds: string[]) => void; onDiscard: () => void }>) {
+const ANGLE_VERDICT: Record<string, string> = { KEEP: "Keep", MAYBE: "Maybe", DROP: "Drop" };
+function BriefReview({ batch, working, onApprove, onDiscard, onAskManager }: Readonly<{ batch: any; working: boolean; onApprove: (angleIds: string[]) => void; onDiscard: () => void; onAskManager: () => void }>) {
   const brief = batch.providerMetadata.brief;
   const [kept, setKept] = useState<string[]>(() => brief.angles.map((angle: any) => angle.id));
+  const manager = batch.providerMetadata.briefReview;
+  const noteOf = (id: string) => manager?.status === "READY" ? manager.angles?.find((angle: any) => angle.angleId === id) : undefined;
+  const managerKeeps = manager?.status === "READY" ? (manager.angles ?? []).filter((angle: any) => angle.verdict === "KEEP").map((angle: any) => angle.angleId).filter((id: string) => brief.angles.some((angle: any) => angle.id === id)) : [];
   return <div className="brief-review">
     <p className="muted small">Step 1 of 2 · Claude, as your marketing director, wrote this brief. Untick angles you don't want, then Claude writes {batch.requestedCount} scripts from the rest and a critic reviews them.</p>
     {brief.audience && <p><b>Who buys:</b> {brief.audience}</p>}
@@ -406,8 +410,23 @@ function BriefReview({ batch, working, onApprove, onDiscard }: Readonly<{ batch:
     <b>Angles to test</b>
     <div className="brief-angles">{brief.angles.map((angle: any) => <label key={angle.id} className={`brief-angle ${kept.includes(angle.id) ? "kept" : ""}`}>
       <input type="checkbox" checked={kept.includes(angle.id)} onChange={() => setKept((current) => current.includes(angle.id) ? current.filter((id) => id !== angle.id) : [...current, angle.id])} />
-      <span><b>{angle.name}</b><small>{angle.insight}</small><small className="muted">Why: {angle.whyItCouldWork}</small></span>
+      <span><b>{angle.name}</b>{noteOf(angle.id) && <span className={`mm-verdict ${noteOf(angle.id).verdict === "KEEP" ? "run" : noteOf(angle.id).verdict === "DROP" ? "skip" : "maybe"}`}>Manager: {ANGLE_VERDICT[noteOf(angle.id).verdict]}</span>}
+        <small>{angle.insight}</small><small className="muted">Why: {angle.whyItCouldWork}</small>
+        {noteOf(angle.id) && <small className="mm-angle-note">Marketing Manager: {noteOf(angle.id).reason}{noteOf(angle.id).betterHook ? <> · Better hook: “{noteOf(angle.id).betterHook}”</> : null}</small>}</span>
     </label>)}</div>
+    <div className="mm-brief">
+      {!manager || manager.status === "FAILED"
+        ? <><button type="button" className="compact" disabled={working} onClick={onAskManager}>Ask the Marketing Manager about this brief (about $0.05)</button>
+          {manager?.status === "FAILED" && <span className="error small"> The last review failed: {manager.error}</span>}
+          <small className="muted"> It marks each angle keep, maybe or drop, with better hooks, using this product's past ad results.</small></>
+        : manager.status !== "READY" ? <p className="notice small">The Marketing Manager is reviewing this brief… about 30 seconds. This refreshes by itself.</p>
+        : <div className="small">
+          <b>Marketing Manager:</b> {manager.summary}
+          {manager.missing?.length > 0 && <div className="muted">Missing: {manager.missing.join(" · ")}</div>}
+          {managerKeeps.length > 0 && <div><button type="button" className="link" onClick={() => setKept(managerKeeps)}>Keep only the angles it marked Keep ({managerKeeps.length})</button></div>}
+          <div className="muted">Its notes on the angles you keep go to the script writer.</div>
+        </div>}
+    </div>
     {brief.hooks?.length > 0 && <details><summary>Hook ideas ({brief.hooks.length})</summary><ul className="brief-hooks">{brief.hooks.map((hook: any, index: number) => <li key={index}><span className="plan-chip">{hookLabel[hook.type] ?? hook.type}</span> {hook.text}</li>)}</ul></details>}
     {brief.directorNotes && <p className="muted"><b>Director's notes:</b> {brief.directorNotes}</p>}
     <div className="winner-actions">
@@ -462,7 +481,7 @@ export function MakeVideos({ referenceId, winnerProductId, productId, reportRead
   useEffect(() => { void api("/api/products").then(setProducts).catch(() => undefined); }, []);
   const photosOf = (productId: string) => (products.find((product: any) => product.id === productId)?.assets ?? []).filter((asset: any) => asset.kind === "IMAGE");
   useEffect(() => { void load().catch((reason) => setError(reason instanceof Error ? reason.message : "Could not load videos.")); }, [load]);
-  const busy = batches.some((entry) => entry.batch.status === "WRITING" || entry.batch.status === "WRITING_BRIEF" || entry.videos.some((video: any) => video.status === "QUEUED" || video.status === "RENDERING" || makingImages(video)));
+  const busy = batches.some((entry) => entry.batch.status === "WRITING" || entry.batch.status === "WRITING_BRIEF" || ["PENDING", "RUNNING"].includes(entry.batch.providerMetadata?.briefReview?.status) || entry.videos.some((video: any) => video.status === "QUEUED" || video.status === "RENDERING" || makingImages(video)));
   useEffect(() => {
     if (!busy) return;
     const timer = window.setInterval(() => void load().catch(() => undefined), 5_000);
@@ -511,12 +530,14 @@ export function MakeVideos({ referenceId, winnerProductId, productId, reportRead
       return <div className="plan-batch" key={batch.id}>
         <div className="plan-batch-header"><b>{batch.requestedCount} plans · {batch.targetDurationMs / 1000}s{referenceId && batch.productId !== winnerProductId ? ` · for ${productName(batch.productId)}` : ""}</b><span className="muted small">{new Date(batch.createdAt).toLocaleString()} <button type="button" className="danger compact" disabled={working || batch.status === "WRITING" || batch.status === "WRITING_BRIEF"} onClick={() => { if (window.confirm(`Delete this set of ${videos.length || batch.requestedCount} plans, with their made videos, AI images and clips? This cannot be undone.`)) void run(async () => { await api(`/api/video-batches/${batch.id}`, "DELETE"); if (videos.some((video: any) => video.id === open)) setOpen(""); }, "Could not delete this set."); }}>Delete set</button></span></div>
         {batch.status === "WRITING_BRIEF" && <p className="muted">Claude is studying {referenceId ? "the winner" : "the product"} and writing the creative brief. This takes about 1–2 minutes and refreshes automatically.</p>}
-        {batch.status === "BRIEF_READY" && <BriefReview batch={batch} working={working} onApprove={(angleIds) => void run(() => api(`/api/video-batches/${batch.id}/approve-brief`, "POST", { angleIds }), "Could not start the scripts.")} onDiscard={() => void run(() => api(`/api/video-batches/${batch.id}/discard-brief`, "POST", {}), "Could not discard the brief.")} />}
+        {batch.status === "BRIEF_READY" && <BriefReview batch={batch} working={working} onAskManager={() => void run(() => api(`/api/marketing/brief-reviews/${batch.id}`, "POST", {}), "Could not ask the Marketing Manager.")} onApprove={(angleIds) => void run(() => api(`/api/video-batches/${batch.id}/approve-brief`, "POST", { angleIds }), "Could not start the scripts.")} onDiscard={() => void run(() => api(`/api/video-batches/${batch.id}/discard-brief`, "POST", {}), "Could not discard the brief.")} />}
         {batch.status === "WRITING" && <p className="muted">Step 2 of 2 · Claude is writing {batch.requestedCount} shot-by-shot scripts, then a critic checks each one (hook, story, shots, call to action, claims) and fixes weak parts. This takes about 3–5 minutes and refreshes automatically.</p>}
         {batch.status === "FAILED" && (batch.failureMessage === "Discarded by the owner." ? <p className="muted small">Brief discarded.</p> : <p className="error">Writing these plans failed: {batch.failureMessage ?? "unknown error"}. Start a new set to try again.</p>)}
         {batch.status === "READY" && <>
           <div className="plan-tiles">{videos.map((video: any) => <PlanTile key={video.id} video={video} open={open === video.id} selected={selected.includes(video.id)} onOpen={() => { setOpen(video.id); setEditing(""); }} onToggle={() => toggle(video.id)} />)}</div>
           <div className="winner-actions"><button className="primary" disabled={working || !chosen.length} onClick={() => void run(async () => { await api(`/api/video-batches/${batch.id}/make`, "POST", { videoIds: chosen.map((video: any) => video.id) }); setSelected((current) => current.filter((id) => !chosen.some((video: any) => video.id === id))); }, "Could not start making videos.")}>Make {chosen.length || ""} selected video{chosen.length === 1 ? "" : "s"}</button><span className="muted small">Each video takes about 1–2 minutes to make, one after another.</span></div>
+          <PlanReviews batchId={batch.id} onChanged={() => void load().catch(() => undefined)}
+            titles={Object.fromEntries(videos.map((video: any) => [video.id, `${video.ordinal}. ${video.plan.title}`]))} statuses={Object.fromEntries(videos.map((video: any) => [video.id, video.status]))} />
         </>}
       </div>;
     })}

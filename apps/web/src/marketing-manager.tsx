@@ -12,7 +12,7 @@ type Review = {
 type Picture = { kind: "PHOTO"; photoAssetId: string } | { kind: "AI_IMAGE"; prompt: string; assetId?: string; photoAssetId: string } | { kind: "CLIP"; assetId: string };
 type Scene = { caption: string; voiceLine?: string; durationMs: number; motion?: string; focusX?: number; focusY?: number; picture?: Picture };
 type Script = { hookText: string; voiceover: string; ctaText: string; hookPosition?: string; hookBand?: boolean; scenes: Scene[]; adCopy?: { primaryText: string; headline: string } };
-type Fix = { id: string; videoId: string; status: "PENDING" | "RUNNING" | "PROPOSED" | "APPLIED" | "DISCARDED" | "FAILED"; before: Script; after?: Script; changes?: string[]; byHand?: string[]; error?: string; usage?: { costUsd: number }; remakeWhenReady?: boolean; updatedAt: string };
+type Fix = { notes?: Notes; id: string; videoId: string; status: "PENDING" | "RUNNING" | "PROPOSED" | "APPLIED" | "DISCARDED" | "FAILED"; before: Script; after?: Script; changes?: string[]; byHand?: string[]; error?: string; usage?: { costUsd: number }; remakeWhenReady?: boolean; updatedAt: string };
 type State = {
   configured: { manager: boolean; results: boolean }; estimate: { videos: number; toReview: number; costUsd: number };
   reviews: Review[]; results: Record<string, Results>; titles?: Record<string, string>; statuses?: Record<string, string>; fixes?: Fix[]; sync?: { syncedAt: string; ok: boolean; error?: string; ads: number; videos: number };
@@ -60,7 +60,7 @@ function Row({ label, before, after, onChange, max, long, changed }: Readonly<{ 
 }
 
 /** Claude's rewritten script next to the current one. Nothing changes until the owner approves. */
-function FixPanel({ fix, working, onApply, onDiscard }: Readonly<{ fix: Fix; working: boolean; onApply: (after: Script, remake: boolean) => void; onDiscard: () => void }>) {
+function FixPanel({ fix, working, onApply, onDiscard, planOnly }: Readonly<{ fix: Fix; working: boolean; onApply: (after: Script, remake: boolean) => void; onDiscard: () => void; planOnly?: boolean }>) {
   const [draft, setDraft] = useState<Script>(() => structuredClone(fix.after!));
   const [everything, setEverything] = useState(false);
   const before = fix.before;
@@ -115,12 +115,12 @@ function FixPanel({ fix, working, onApply, onDiscard }: Readonly<{ fix: Fix; wor
     </div>
     <div className="small muted">Length: {seconds(total(before))} now, {seconds(total(draft))} suggested. <button className="link" onClick={() => setEverything(!everything)}>{everything ? "Show only the changes" : "Show the whole script"}</button></div>
     <div className="make-controls">
-      <button className="primary" disabled={working} onClick={() => onApply(draft, true)}>Approve and remake the video</button>
+      <button className="primary" disabled={working} onClick={() => onApply(draft, true)}>{planOnly ? "Approve and make the video" : "Approve and remake the video"}</button>
       <button disabled={working} onClick={() => onApply(draft, false)}>Approve only (edit more first)</button>
       <button className="danger" disabled={working} onClick={onDiscard}>Discard</button>
     </div>
-    {newImages > 0 && <p className="notice small">Approving makes {newImages} new AI image{newImages === 1 ? "" : "s"} first (paid, about a minute). With "Approve and remake", the video is remade on its own once they are ready.</p>}
-    <p className="muted small">Remaking records a new voiceover and makes a new video file; photos, AI images and clips stay. Ads already running keep the old video: send the new one to Publisher for a new ad. Ask the Marketing Manager again afterwards to review the new video.</p>
+    {newImages > 0 && <p className="notice small">Approving makes {newImages} new AI image{newImages === 1 ? "" : "s"} first (paid, about a minute). With "{planOnly ? "Approve and make" : "Approve and remake"}", the video is made on its own once they are ready.</p>}
+    {planOnly ? <p className="muted small">Approving changes the plan. "Approve only" leaves it for you to edit or to make later with the other plans.</p> : <p className="muted small">Remaking records a new voiceover and makes a new video file; photos, AI images and clips stay. Ads already running keep the old video: send the new one to Publisher for a new ad. Ask the Marketing Manager again afterwards to review the new video.</p>}
   </div>;
 }
 
@@ -224,4 +224,55 @@ export function MarketingManager({ productId, productName, titles = {} }: Readon
       </div>; })}</div>}
     </>}
   </section>;
+}
+
+const PLAN_STATUS: Record<string, string> = { QUEUED: "waiting to be made", RENDERING: "being made", READY: "made", PLANNED: "not made yet", FAILED: "making it failed" };
+
+/**
+ * The Marketing Manager before videos are made: reviews each written plan in a set (with this product's past ad results)
+ * and suggests a fix the owner approves, edits or discards. Nothing is made or posted by itself.
+ */
+export function PlanReviews({ batchId, titles, statuses, onChanged }: Readonly<{ batchId: string; titles: Readonly<Record<string, string>>; statuses: Readonly<Record<string, string>>; onChanged: () => void }>) {
+  const [state, setState] = useState<{ configured: boolean; plans: number; costUsd: number; fixes: Fix[] } | undefined>();
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState("");
+  const load = useCallback(() => api(`/api/marketing/plan-reviews/${batchId}`).then(setState).catch((reason) => setError(reason instanceof Error ? reason.message : "Could not load the plan reviews.")), [batchId]);
+  useEffect(() => { void load(); }, [load]);
+  const waiting = Boolean(state?.fixes.some((fix) => fix.status === "PENDING" || fix.status === "RUNNING" || fix.remakeWhenReady));
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setInterval(() => void load(), 6_000);
+    return () => window.clearInterval(timer);
+  }, [waiting, load]);
+  const run = async (action: () => Promise<unknown>, failure: string, changed = false) => {
+    setWorking(true); setError("");
+    try { await action(); await load(); if (changed) onChanged(); } catch (reason) { setError(reason instanceof Error ? reason.message : failure); } finally { setWorking(false); }
+  };
+  if (!state?.configured) return error ? <p className="error small">{error}</p> : null;
+  const shown = state.fixes.filter((fix) => fix.status !== "DISCARDED" && (fix.notes || fix.status === "PENDING" || fix.status === "RUNNING" || fix.status === "FAILED"));
+  const running = state.fixes.filter((fix) => fix.status === "PENDING" || fix.status === "RUNNING").length;
+  return <div className="mm-plans">
+    <b>Marketing Manager · review before making</b>
+    <p className="muted small">Claude reviews each written plan like a media buyer (hook, product, message, pacing, claims), using this product's past ad results, and suggests a fix for you to approve, edit or discard. Nothing is made until you say so.</p>
+    {state.plans > 0 && <button className="compact" disabled={working} onClick={() => void run(() => api(`/api/marketing/plan-reviews/${batchId}`, "POST", {}), "Could not ask for the reviews.")}>
+      Review {state.plans} plan{state.plans === 1 ? "" : "s"} (about ${state.costUsd.toFixed(2)})</button>}
+    {running > 0 && <p className="notice small">Reviewing {running} plan{running === 1 ? "" : "s"}, one at a time (about a minute each). This box refreshes by itself.</p>}
+    {error && <p className="error small">{error}</p>}
+    {shown.map((fix) => {
+      const n = fix.notes, title = titles[fix.videoId] ?? "A plan", status = statuses[fix.videoId];
+      return <div key={fix.id} className="mm-plan-review">
+        <div><b>{title}</b>{n && <span className={`mm-verdict ${n.verdict.toLowerCase()}`}>{n.verdict === "RUN" ? "MAKE" : n.verdict === "SKIP" ? "SKIP" : "FIX FIRST"} · {n.score}/10</span>}
+          {status && fix.status === "APPLIED" ? <span className="muted small"> · {PLAN_STATUS[status] ?? status}</span> : null}</div>
+        {(fix.status === "PENDING" || fix.status === "RUNNING") && <p className="muted small">{fix.status === "RUNNING" ? "Reviewing now…" : "Waiting its turn…"}</p>}
+        {n && <p className="small">{n.summary}</p>}
+        {n && n.mustFix.length > 0 && <div className="small mm-must"><b>Must fix:</b> {n.mustFix.join(" · ")}</div>}
+        {n && n.shouldFix.length > 0 && fix.status === "PROPOSED" && <div className="small muted"><b>Could be better:</b> {n.shouldFix.join(" · ")}</div>}
+        {fix.status === "FAILED" && <p className="error small">The review failed: {fix.error}</p>}
+        {fix.status === "PROPOSED" && fix.after && <FixPanel key={fix.id} fix={fix} working={working} planOnly
+          onApply={(after, make) => void run(() => api(`/api/marketing/fixes/${fix.id}/apply`, "POST", { after, remake: make }), "Could not apply the fix.", true)}
+          onDiscard={() => void run(() => api(`/api/marketing/fixes/${fix.id}/discard`, "POST", {}), "Could not discard the fix.")} />}
+        {fix.status === "APPLIED" && <p className="mm-applied small">Fix approved {new Date(fix.updatedAt).toLocaleString()}{fix.remakeWhenReady ? " · making the new AI images, then the video" : ""}{fix.error ? ` · ${fix.error}` : ""}</p>}
+      </div>;
+    })}
+  </div>;
 }

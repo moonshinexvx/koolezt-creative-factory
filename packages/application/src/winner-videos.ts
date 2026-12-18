@@ -3,7 +3,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { loadavg, tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { DomainError, HOOK_TYPES, planRenderFiles, recipeToRenderInput, SERVER_RENDER_WORKER_ID, META_CTA_BUTTONS, MUSIC_MOODS, REVIEW_CHECKS, sceneImagePrompt, HOOK_POSITIONS, VIDEO_CAPTION_STYLES, VIDEO_FORMATS, VIDEO_PLAN_MOTIONS, VIDEO_PLAN_STYLES, VIDEO_TRANSITIONS, VOICE_NAMES } from "@koolezt/domain";
-import type { AdRenderPlace, GeneratedAsset, PlanRenderFile, PlanRenderJob, PlanRenderJobStore, PlanRenderRecipe, PlanRenderRecipeScene, RecipeRenderInput, CreativeBrief, CreativeDnaTranscriber, MetaAdCopy, CreativeDnaRepository, CreativeProvider, FactoryRepository, SceneImageProvider, StorageProvider, VideoPlan, VideoPlanInput, VideoPlanScene, VideoPlanStyle, VoiceProvider, WinnerJob, WinnerJobRepository, WinnerVideo, WinnerVideoBatch, WinnerVideoRepository } from "@koolezt/domain";
+import type { AdRenderPlace, BriefReview, ProductLearnings, GeneratedAsset, PlanRenderFile, PlanRenderJob, PlanRenderJobStore, PlanRenderRecipe, PlanRenderRecipeScene, RecipeRenderInput, CreativeBrief, CreativeDnaTranscriber, MetaAdCopy, CreativeDnaRepository, CreativeProvider, FactoryRepository, SceneImageProvider, StorageProvider, VideoPlan, VideoPlanInput, VideoPlanScene, VideoPlanStyle, VoiceProvider, WinnerJob, WinnerJobRepository, WinnerVideo, WinnerVideoBatch, WinnerVideoRepository } from "@koolezt/domain";
 
 /** The renderer the service needs; implemented by PlanVideoRenderer in @koolezt/media. */
 export interface VideoRenderer {
@@ -237,6 +237,8 @@ export class WinnerVideoService {
     planRenders?: PlanRenderJobStore; desktopWorkerOnline?: () => Promise<boolean>; pcWaitMs?: number;
     /** The owner's choice: SERVER renders here at once (the PC is not given ad videos); PC waits for the PC as above. */
     adRenderPlace?: () => Promise<AdRenderPlace>;
+    /** What this product's earlier videos did (MarketingManagerService.learnings), for briefs and scripts to learn from. */
+    learnings?: (productId: string) => Promise<ProductLearnings | undefined>;
   }>) {}
 
   private now() { return (this.d.now ?? (() => new Date()))().toISOString(); }
@@ -277,13 +279,19 @@ export class WinnerVideoService {
   private async planInput(batch: WinnerVideoBatch): Promise<Readonly<{ input: VideoPlanInput; photoIds: readonly string[] }>> {
     const [{ product, photos }, winner] = await Promise.all([this.productPhotos(batch.productId), batch.creativeReferenceId ? this.winnerInput(batch.creativeReferenceId, batch.productId) : undefined]);
     const photoPayload = await Promise.all(photos.map(async (photo, index) => ({ index: index + 1, label: photo.label, mimeType: photo.mimeType, bytesBase64: Buffer.from(await this.d.storage.read(photo.storageKey)).toString("base64") })));
+    const pastResults = await this.d.learnings?.(batch.productId).catch(() => undefined);
+    const briefReview = batch.providerMetadata.briefReview as BriefReview | undefined;
+    const kept = new Set((batch.providerMetadata.approvedAngleIds as string[] | undefined) ?? []);
+    const managerBriefNotes = briefReview?.status === "READY" && kept.size
+      ? { ...(briefReview.summary ? { summary: briefReview.summary } : {}), angles: (briefReview.angles ?? []).filter((angle) => kept.has(angle.angleId)) }
+      : undefined;
     return {
       photoIds: photos.map((photo) => photo.id),
       input: {
         requestedCount: batch.requestedCount, targetDurationMs: batch.targetDurationMs, style: batchStyle(batch),
         product: { name: product.name, description: product.description, facts: product.claims.map((claim) => claim.text), ...(product.personalizationVisualAuthority ? { lookRules: product.personalizationVisualAuthority } : {}), ...(product.creativeNotes?.trim() ? { focus: product.creativeNotes.trim() } : {}) },
         photos: photoPayload,
-        ...(winner ? { winner } : {})
+        ...(winner ? { winner } : {}), ...(pastResults ? { pastResults } : {}), ...(managerBriefNotes ? { managerBriefNotes } : {})
       }
     };
   }

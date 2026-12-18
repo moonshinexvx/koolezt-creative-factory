@@ -138,7 +138,7 @@ function mapFix(row: Row): ScriptFix {
   return {
     id: String(row.id), videoId: String(row.video_id), status: row.status, basedOn: iso(row.based_on), before: row.before,
     ...(row.after ? { after: row.after } : {}), ...(row.changes ? { changes: row.changes } : {}), ...(row.by_hand ? { byHand: row.by_hand } : {}),
-    ...(row.usage ? { usage: row.usage } : {}), ...(row.error ? { error: String(row.error) } : {}), ...(row.remake_when_ready ? { remakeWhenReady: true } : {}),
+    ...(row.usage ? { usage: row.usage } : {}), ...(row.error ? { error: String(row.error) } : {}), ...(row.remake_when_ready ? { remakeWhenReady: true } : {}), ...(row.notes ? { notes: row.notes } : {}),
     requestedBy: String(row.requested_by), createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)
   };
 }
@@ -156,8 +156,8 @@ export class PostgresScriptFixStore implements ScriptFixRepository {
     return mapFix(row);
   }
   async save(fix: ScriptFix) {
-    const q = await this.pool.query(`UPDATE video_script_fixes SET status=$2,after=$3::jsonb,changes=$4::jsonb,by_hand=$5::jsonb,usage=$6::jsonb,error=$7,updated_at=$8,remake_when_ready=$9 WHERE id=$1 RETURNING *`,
-      [fix.id, fix.status, json(fix.after), json(fix.changes), json(fix.byHand), json(fix.usage), fix.error?.slice(0, 1000) ?? null, fix.updatedAt, fix.remakeWhenReady === true]);
+    const q = await this.pool.query(`UPDATE video_script_fixes SET status=$2,after=$3::jsonb,changes=$4::jsonb,by_hand=$5::jsonb,usage=$6::jsonb,error=$7,updated_at=$8,remake_when_ready=$9,notes=$10::jsonb WHERE id=$1 RETURNING *`,
+      [fix.id, fix.status, json(fix.after), json(fix.changes), json(fix.byHand), json(fix.usage), fix.error?.slice(0, 1000) ?? null, fix.updatedAt, fix.remakeWhenReady === true, json(fix.notes)]);
     if (!q.rows[0]) throw fixNotFound();
     return mapFix(q.rows[0]);
   }

@@ -127,6 +127,8 @@ const WINNER_NOTE: Readonly<Record<WinnerSource, string>> = {
 };
 const STOP_MOTION_NOTE = "The owner chose STOP MOTION: the video is animated in small hand-made jumps with hard cuts, like a tabletop stop-motion ad, so favour playful, tactile ideas.";
 
+const PAST_RESULTS_RULE = "When the input has pastResults, it is what this product's earlier videos did: real Meta results (spend, purchases, ROAS, hook rate = 3-second views / impressions, hold rate) and the Marketing Manager's notes, per angle and hook. Learn from it: build on angles and hook styles that sold or held attention, avoid ones that spent without sales, and do not copy an earlier hook word for word. Small spend (under $20) proves little. When the input has managerBriefNotes, the Marketing Manager reviewed this brief: follow its reasons and use its better hooks where they fit.";
+
 export const CREATIVE_BRIEF_INSTRUCTIONS = (count: number, style: PlanStyle, source: WinnerSource = "SAME_PRODUCT") => `${DIRECTOR_ROLE}
 The input holds ${WINNER_INPUT[source]}the product, its facts and numbered product photos (photo 1 is the main photo). Before anyone writes scripts, write the creative brief for the next ${count} ads.
 ${WINNER_NOTE[source]}
@@ -136,6 +138,7 @@ ${WINNER_NOTE[source]}
 - hooks: 10 to 12 opening lines for the first 2 seconds, each with a type from QUESTION, POV, STOP_SCROLLING, BEFORE_AFTER, BOLD_CLAIM, CURIOSITY, EMOTIONAL, SOCIAL_PROOF; use at least 6 different types. Each line is at most 9 words and would make a dog or cat owner stop scrolling.
 - directorNotes: 2 or 3 sentences on ${source === "NONE" ? "what makes this product stand out" : "what to keep from the winner"}, what to avoid, and the creative bar for this round.
 ${style === "STOP_MOTION" ? STOP_MOTION_NOTE + "\n" : ""}${FOCUS_RULE}
+${PAST_RESULTS_RULE}
 ${TRUTH_RULES}
 Respond with exactly one JSON object and nothing else: {"audience": string, "buyerInsights": string[], "angles": [{"id": string, "name": string, "insight": string, "whyItCouldWork": string}], "hooks": [{"type": string, "text": string}], "directorNotes": string}`;
 
@@ -174,6 +177,7 @@ Creative rules:
 - keepsFromWinner and changes are one plain sentence each for a business owner who is not a marketer${source === "NONE" ? ": keepsFromWinner names the proven ad pattern the script builds on, changes says what is fresh about it" : ""}.
 - adCopy: ${AD_COPY_RULES}
 ${style === "STOP_MOTION" ? STOP_MOTION_NOTE + " Use CUT transitions.\n" : ""}${FOCUS_RULE}
+${PAST_RESULTS_RULE}
 ${TRUTH_RULES}
 Respond with exactly one JSON object and nothing else: ${SCRIPT_SHAPE}`;
 

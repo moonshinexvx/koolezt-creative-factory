@@ -165,3 +165,9 @@ button.link { background: none; border: 0; padding: 0; color: #3b6fd8; cursor: p
 .mm-pic img, .mm-pic video { width: 96px; height: 170px; object-fit: cover; border-radius: 4px; background: #eee; }
 .mm-pic.new img { opacity: .55; outline: 2px dashed #3b6fd8; }
 .mm-fix-after .check { display: inline-flex; gap: 4px; align-items: center; margin-left: 8px; }
+
+/* Marketing Manager before videos are made: the brief and the written plans. */
+.mm-brief { margin: 10px 0; padding: 8px 10px; border-left: 3px solid #c9b6ff; background: #faf8ff; border-radius: 6px; }
+.mm-angle-note { color: #4b3a8a; }
+.mm-plans { margin: 12px 0; padding: 10px 12px; border: 1px solid #e4def7; border-radius: 8px; background: #fcfbff; }
+.mm-plan-review { margin-top: 10px; padding-top: 8px; border-top: 1px solid #eee; }

@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { DomainError, HOOK_POSITIONS, MANAGER_CHECKS, MANAGER_VERDICTS, VIDEO_PLAN_MOTIONS } from "@koolezt/domain";
-import type { ManagerPicks, MetaAdMetrics, ScenePicture, ScriptText, VideoManagerNotes, VideoPlan } from "@koolezt/domain";
+import { BRIEF_ANGLE_VERDICTS, DomainError, HOOK_POSITIONS, MANAGER_CHECKS, MANAGER_VERDICTS, VIDEO_PLAN_MOTIONS } from "@koolezt/domain";
+import type { BriefAngleVerdict, CreativeBrief, ManagerPicks, MetaAdMetrics, ProductLearnings, ScenePicture, ScriptText, VideoManagerNotes, VideoPlan } from "@koolezt/domain";
 import { schemaViolation, toClaudeSchema, type ClaudeEffort } from "./claude-creative.js";
 
 // Claude Opus 5.5 list prices (USD per million tokens), for the cost shown on each review.
@@ -36,6 +36,43 @@ Group the picks into 1-3 ad sets by angle or audience idea (each pick in exactly
 pause: videos whose ads are spending without results and should be switched off (only videos that have results). skip: videos not worth running, with the reason.
 summary: 2-4 plain sentences for the owner: what to run, why, and what to make next if the set is weak.
 Use only the video ids you were given. Never invent results.`;
+
+const PAST_RESULTS_RULE = `When pastResults is given, it is what this product's earlier videos did: real Meta results (spend, purchases, ROAS, hook rate = 3-second views / impressions, hold rate) and your earlier notes, per angle and hook. Results beat opinion: favour angles and hook styles that sold or held attention, call out ones that spent without sales, and say which past video you mean. Small spend (under $20) proves little.`;
+
+export const MANAGER_BRIEF_SYSTEM = `You are the Marketing Manager of Koolezt, a small US store selling personalized gifts (signs, wall art, ornaments) for pet lovers and families. A creative director wrote a brief for a set of new short vertical video ads for one product: the buyer, buyer insights, selling angles and hooks. The owner will keep some angles, and scripts are then written for them. Before that, you review the brief like a media buyer who will spend money on these ads.
+
+For every angle give a verdict: KEEP (worth making videos for), MAYBE (only if there is room), DROP (weak, off-product, too close to another angle, or risky). Give the reason in one short concrete line, and, when the brief's hooks for it are weak, a better first line for the hook (at most 80 characters, from the product facts only; empty when the hooks are fine).
+missing: up to 3 angles or buyers the brief missed that are worth testing, only if clearly better than a kept one.
+summary: one or two sentences: which angles to keep first and why.
+${PAST_RESULTS_RULE}
+Never invent product facts, results or numbers. Plain English, short lines.`;
+
+export const MANAGER_PLAN_SYSTEM = `You are the Marketing Manager of Koolezt, a small US store selling personalized gifts (signs, wall art, ornaments) for pet lovers and families. You review one written plan for a short vertical video ad BEFORE the video is made, to improve it while changes are cheap.
+
+You get the plan (on-screen hook, voiceover, call to action, ad text, and for each scene its caption, spoken line, length, motion and what its picture is), the picture each scene will show when one already exists, the product's facts, and what this product's earlier videos did.
+
+Judge it like a media buyer deciding whether it is worth making:
+- hook: will the first 1-2 seconds (first picture, on-screen hook, first spoken words) stop a scrolling buyer?
+- product: will the real product be clearly seen and recognisable, and is the personalization (names, breed, photo) obvious?
+- message: one clear reason to buy, and a call to action that fits.
+- watchability: pacing, scene lengths, captions short enough to read on a phone, the voiceover fitting the length.
+- risk: claims that are not in the product facts, anything Meta could reject, anything that looks fake.
+Rate each STRONG, OK or WEAK.
+${PAST_RESULTS_RULE}
+verdict: RUN (make it as it is), MAYBE (make it after the fixes), SKIP (not worth making). score: 1-10.
+angle: the selling angle in a few words. mustFix: only problems that would waste money or break a rule. shouldFix: improvements. Keep every line short, concrete and in plain English. Never invent results, facts or numbers.`;
+
+export function briefReviewSchema(angleIds: readonly string[]) {
+  return {
+    type: "object", additionalProperties: false, required: ["summary", "angles", "missing"],
+    properties: {
+      summary: text(400),
+      // No cap: a repeated angle is dropped on our side, and a cap could cut a real one.
+      angles: { type: "array", items: { type: "object", additionalProperties: false, required: ["angleId", "verdict", "reason", "betterHook"], properties: { angleId: { type: "string", enum: [...angleIds] }, verdict: { type: "string", enum: [...BRIEF_ANGLE_VERDICTS] }, reason: text(240), betterHook: text(80) } } },
+      missing: lines(3, 240)
+    }
+  } as const;
+}
 
 export const MANAGER_FIX_SYSTEM = `You are the Marketing Manager of Koolezt, a small US store selling personalized gifts for pet lovers and families. You reviewed one finished short vertical video ad and wrote what must and should be fixed. Now fix the video plan so the remade video solves those problems.
 
@@ -141,9 +178,20 @@ export type ManagerChoiceInput = Readonly<{
   videos: readonly Readonly<{ videoId: string; title: string; format?: string; hookType?: string; durationMs?: number; notes: VideoManagerNotes; results?: ManagerResults }>[];
 }>;
 
+export type ManagerBriefInput = Readonly<{
+  product: Readonly<{ name: string; facts: readonly string[]; focus?: string }>;
+  brief: CreativeBrief; videoCount: number; targetSeconds: number; winnerName?: string; pastResults?: ProductLearnings;
+}>;
+export type ManagerPlanInput = Readonly<{
+  product: Readonly<{ name: string; facts: readonly string[]; focus?: string }>;
+  plan: VideoPlan; targetDurationMs: number; before: ScriptText; pastResults?: ProductLearnings;
+  photos: readonly Readonly<{ id: string; label?: string; jpeg?: Uint8Array }>[];
+  sceneStills: readonly (Uint8Array | undefined)[];
+}>;
+
 export type ManagerFixInput = Readonly<{
   product: Readonly<{ name: string; facts: readonly string[]; focus?: string }>;
-  plan: VideoPlan; targetDurationMs: number; notes: VideoManagerNotes; results?: ManagerResults;
+  plan: VideoPlan; targetDurationMs: number; notes: VideoManagerNotes; results?: ManagerResults; pastResults?: ProductLearnings;
   /** The plan as it is now, pictures included (scriptTextOf). */
   before: ScriptText;
   /** The store's product photos, in order (shown to Claude as photo 1, 2, ...); jpeg absent when one could not be read. */
@@ -204,6 +252,47 @@ export class ClaudeMarketingManager {
   }
 
   /** Rewrites a video's script from the review's notes. Same scenes and pictures; only text and scene lengths change. */
+  /** Comments on a creative brief's angles and hooks before the owner keeps angles. Words only. */
+  async reviewBrief(input: ManagerBriefInput): Promise<Readonly<{ summary: string; angles: readonly Readonly<{ angleId: string; verdict: BriefAngleVerdict; reason: string; betterHook?: string }>[]; missing: readonly string[]; usage: ManagerCallUsage }>> {
+    const ids = input.brief.angles.map((angle) => angle.id);
+    if (!ids.length) throw new DomainError("CREATIVE_BRIEF_INVALID", "This brief has no angles to review.");
+    const payload = {
+      product: { name: input.product.name, facts: input.product.facts.slice(0, 40), ...(input.product.focus ? { focus: input.product.focus.slice(0, 600) } : {}) },
+      videosToMake: input.videoCount, secondsEach: input.targetSeconds, ...(input.winnerName ? { winnerItLearnsFrom: input.winnerName } : {}),
+      brief: input.brief, ...(input.pastResults ? { pastResults: input.pastResults } : {})
+    };
+    type Answer = { summary: string; angles: { angleId: string; verdict: BriefAngleVerdict; reason: string; betterHook: string }[]; missing: string[] };
+    const { value, usage } = await this.call<Answer>(MANAGER_BRIEF_SYSTEM, [{ type: "text", text: JSON.stringify(payload) }], briefReviewSchema(ids), 4_000);
+    const seen = new Set<string>();
+    const angles = value.angles.filter((angle) => !seen.has(angle.angleId) && seen.add(angle.angleId))
+      .map((angle) => ({ angleId: angle.angleId, verdict: angle.verdict, reason: angle.reason, ...(angle.betterHook.trim() ? { betterHook: angle.betterHook.trim() } : {}) }));
+    return { summary: value.summary, angles, missing: value.missing, usage };
+  }
+
+  /** Reviews a written plan before its video is made: the script, and the pictures that already exist. */
+  async reviewPlan(input: ManagerPlanInput): Promise<Readonly<{ notes: VideoManagerNotes; usage: ManagerCallUsage }>> {
+    const plan = input.plan, photos = input.photos.slice(0, 10);
+    const pictureOf = (picture: ScenePicture | undefined) => !picture ? "unknown" : picture.kind === "CLIP" ? "an uploaded video clip"
+      : picture.kind === "AI_IMAGE" ? `an AI image (${picture.assetId ? "made" : "not made yet"}) from product photo ${photos.findIndex((photo) => photo.id === picture.photoAssetId) + 1 || "?"}: ${picture.prompt.slice(0, 400)}`
+      : `product photo ${photos.findIndex((photo) => photo.id === picture.photoAssetId) + 1 || "(not in the list)"}${photos.find((photo) => photo.id === picture.photoAssetId)?.label ? ` (${photos.find((photo) => photo.id === picture.photoAssetId)!.label!.slice(0, 80)})` : ""}`;
+    const payload = {
+      product: { name: input.product.name, facts: input.product.facts.slice(0, 40), ...(input.product.focus ? { focus: input.product.focus.slice(0, 600) } : {}) },
+      targetSeconds: input.targetDurationMs / 1000,
+      plan: {
+        title: plan.title, angle: plan.angle, format: plan.format, hookType: plan.hookType, onScreenHook: plan.hookText, voiceover: plan.voiceover, callToAction: plan.ctaText,
+        scenes: plan.scenes.map((scene, index) => ({ scene: index + 1, caption: scene.caption, spokenLine: scene.voiceLine ?? "", seconds: scene.durationMs / 1000, motion: scene.motion, shot: scene.shotType ?? "", picture: pictureOf(input.before.scenes[index]?.picture) })),
+        adText: plan.adCopy ? { primaryText: plan.adCopy.primaryTexts[0] ?? "", headline: plan.adCopy.headlines[0] ?? "" } : "none yet"
+      },
+      ...(input.pastResults ? { pastResults: input.pastResults } : {})
+    };
+    const content: Anthropic.ContentBlockParam[] = [{ type: "text", text: JSON.stringify(payload) }];
+    for (const [index, still] of input.sceneStills.slice(0, plan.scenes.length).entries()) {
+      if (still) content.push({ type: "text", text: `Scene ${index + 1} picture` }, { type: "image", source: { type: "base64", media_type: "image/jpeg", data: Buffer.from(still).toString("base64") } });
+    }
+    const { value, usage } = await this.call<VideoManagerNotes>(MANAGER_PLAN_SYSTEM, content, videoNotesSchema, 4_000);
+    return { notes: value, usage };
+  }
+
   async fixScript(input: ManagerFixInput): Promise<Readonly<{ after: ScriptText; changes: readonly string[]; byHand: readonly string[]; usage: ManagerCallUsage }>> {
     const plan = input.plan, before = input.before;
     if (before.scenes.length !== plan.scenes.length) throw new DomainError("SCRIPT_FIX_INVALID", "The plan's scenes changed while the fix was being written.");
@@ -224,7 +313,7 @@ export class ClaudeMarketingManager {
         adText: plan.adCopy ? { primaryText: plan.adCopy.primaryTexts[0] ?? "", headline: plan.adCopy.headlines[0] ?? "" } : "none yet"
       },
       review: { verdict: input.notes.verdict, score: input.notes.score, summary: input.notes.summary, checks: input.notes.checks, mustFix: input.notes.mustFix, shouldFix: input.notes.shouldFix, strengths: input.notes.strengths },
-      ...(input.results ? { results: input.results } : {})
+      ...(input.results ? { results: input.results } : {}), ...(input.pastResults ? { pastResults: input.pastResults } : {})
     };
     const content: Anthropic.ContentBlockParam[] = [{ type: "text", text: JSON.stringify(brief) }];
     const image = (jpeg: Uint8Array): Anthropic.ContentBlockParam => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: Buffer.from(jpeg).toString("base64") } });

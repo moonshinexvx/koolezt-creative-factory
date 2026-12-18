@@ -290,6 +290,30 @@ describe("winner to videos", () => {
     } finally { await setup.dispose(); }
   });
 
+  it("gives the brief and scripts this product's past results, and the scripts the Marketing Manager's notes on the kept angles", async () => {
+    const pastResults = { videos: [{ title: "Old", onScreenHook: "Old hook", firstSpokenWords: "Hi", results: { spend: 50, purchases: 2 } }], note: "n" };
+    const learnings = vi.fn(async () => pastResults);
+    const setup = await harness({ extra: { learnings } });
+    try {
+      await setup.dnaService.requestAnalysis(setup.reference.id, crypto.randomUUID());
+      await setup.drain();
+      const briefSpy = vi.spyOn(setup.provider, "writeCreativeBrief");
+      const scriptsSpy = vi.spyOn(setup.provider, "planWinnerVideos");
+      const batch = await setup.service.requestPlans({ referenceId: setup.reference.id, count: 3, durationSeconds: 15, actor: "owner" });
+      while (await setup.runner.runOnce()) { /* brief only */ }
+      expect(briefSpy.mock.calls[0]![0]).toMatchObject({ pastResults });
+      expect(briefSpy.mock.calls[0]![0].managerBriefNotes).toBeUndefined();
+      const briefed = await setup.videos.getBatch(batch.id);
+      const briefReview = { status: "READY", summary: "Keep a2", angles: [{ angleId: "a1", verdict: "DROP", reason: "Spent, no sales" }, { angleId: "a2", verdict: "KEEP", reason: "Sold", betterHook: "Her dog." }], requestedBy: "owner", requestedAt: "x", updatedAt: "x" };
+      await setup.videos.updateBatch({ ...briefed, providerMetadata: { ...briefed.providerMetadata, briefReview } });
+      await setup.service.approveBrief(batch.id, ["a2", "a3"]);
+      await setup.drain();
+      expect(scriptsSpy.mock.calls[0]![0]).toMatchObject({ pastResults, managerBriefNotes: { summary: "Keep a2", angles: [{ angleId: "a2", betterHook: "Her dog." }] } });
+      expect(scriptsSpy.mock.calls[0]![0].managerBriefNotes!.angles).toHaveLength(1);
+      expect(learnings).toHaveBeenCalledWith(briefed.productId);
+    } finally { await setup.dispose(); }
+  });
+
   it("keeps the drafts when the critic fails and lets the owner discard a brief", async () => {
     const setup = await harness();
     try {

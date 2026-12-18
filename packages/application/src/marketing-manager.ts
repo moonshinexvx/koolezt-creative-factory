@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { combineAdMetrics, DomainError, HOOK_POSITIONS, VIDEO_PLAN_MOTIONS } from "@koolezt/domain";
 import type {
-  AdResultsReader, AdResultsRepository, AdResultsSync, ManagerPicks, MarketingReview, MarketingReviewRepository, MetaAdMetrics, Product,
+  AdResultsReader, AdResultsRepository, AdResultsSync, BriefReview, CreativeBrief, ManagerPicks, ProductLearnings, MarketingReview, MarketingReviewRepository, MetaAdMetrics, Product,
   PublishedAdVideo, ScenePicture, ScriptFix, ScriptFixRepository, ScriptScene, ScriptText, VideoAdResult, VideoManagerNotes, VideoPlan, WinnerVideo, WinnerVideoRepository
 } from "@koolezt/domain";
 
 const ZERO: MetaAdMetrics = { spend: 0, impressions: 0, linkClicks: 0, purchases: 0, purchaseValue: 0 };
+/** Two paid calls' usage as one (a plan review and its fix). */
+const addUsage = (a: ManagerUsage | undefined, b: ManagerUsage): ManagerUsage => (!a ? b : { model: b.model, inputTokens: a.inputTokens + b.inputTokens, outputTokens: a.outputTokens + b.outputTokens, costUsd: Math.round((a.costUsd + b.costUsd) * 10000) / 10000 });
 const message = (error: unknown) => (error instanceof Error ? error.message : "Something went wrong.").slice(0, 500);
 
 /** One video's ad results, all its ads added up. */
@@ -93,7 +95,9 @@ export type ManagerUsage = Readonly<{ model: string; inputTokens: number; output
 export interface MarketingManagerAgent {
   readonly model: string;
   reviewVideo(input: Readonly<{ product: Readonly<{ name: string; facts: readonly string[]; focus?: string }>; plan: VideoPlan; durationMs?: number; results?: ManagerResultsView; frames: readonly Readonly<{ atMs: number; jpeg: Uint8Array }>[] }>): Promise<Readonly<{ notes: VideoManagerNotes; usage: ManagerUsage }>>;
-  fixScript?(input: Readonly<{ product: Readonly<{ name: string; facts: readonly string[]; focus?: string }>; plan: VideoPlan; targetDurationMs: number; notes: VideoManagerNotes; results?: ManagerResultsView; before: ScriptText; photos: readonly Readonly<{ id: string; label?: string; jpeg?: Uint8Array }>[]; sceneStills: readonly (Uint8Array | undefined)[] }>): Promise<Readonly<{ after: ScriptText; changes: readonly string[]; byHand: readonly string[]; usage: ManagerUsage }>>;
+  fixScript?(input: Readonly<{ product: Readonly<{ name: string; facts: readonly string[]; focus?: string }>; plan: VideoPlan; targetDurationMs: number; notes: VideoManagerNotes; results?: ManagerResultsView; pastResults?: ProductLearnings; before: ScriptText; photos: readonly Readonly<{ id: string; label?: string; jpeg?: Uint8Array }>[]; sceneStills: readonly (Uint8Array | undefined)[] }>): Promise<Readonly<{ after: ScriptText; changes: readonly string[]; byHand: readonly string[]; usage: ManagerUsage }>>;
+  reviewPlan?(input: Readonly<{ product: Readonly<{ name: string; facts: readonly string[]; focus?: string }>; plan: VideoPlan; targetDurationMs: number; before: ScriptText; pastResults?: ProductLearnings; photos: readonly Readonly<{ id: string; label?: string; jpeg?: Uint8Array }>[]; sceneStills: readonly (Uint8Array | undefined)[] }>): Promise<Readonly<{ notes: VideoManagerNotes; usage: ManagerUsage }>>;
+  reviewBrief?(input: Readonly<{ product: Readonly<{ name: string; facts: readonly string[]; focus?: string }>; brief: CreativeBrief; videoCount: number; targetSeconds: number; pastResults?: ProductLearnings }>): Promise<Readonly<{ summary: string; angles: NonNullable<BriefReview["angles"]>; missing: readonly string[]; usage: ManagerUsage }>>;
   choose(input: Readonly<{ product: Readonly<{ name: string }>; pickCount: number; videos: readonly Readonly<{ videoId: string; title: string; format?: string; hookType?: string; durationMs?: number; notes: VideoManagerNotes; results?: ManagerResultsView }>[] }>): Promise<Readonly<{ picks: ManagerPicks; usage: ManagerUsage }>>;
 }
 
@@ -101,6 +105,9 @@ export const MANAGER_MAX_VIDEOS = 30;
 export const MANAGER_PICK_MAX = 10;
 /** Rough cost per call, for the estimate shown before asking (stills + script in, notes out). */
 export const MANAGER_COST_PER_VIDEO = 0.1, MANAGER_COST_CHOICE = 0.05, MANAGER_COST_FIX = 0.15;
+/** A plan review is a review of the plan plus a fix; a brief review is one short call. */
+export const MANAGER_COST_PLAN = 0.2, MANAGER_COST_BRIEF = 0.05;
+const LEARNINGS_MAX = 20;
 
 /** The parts of a plan a script fix may change. */
 export function scriptTextOf(plan: VideoPlan): ScriptText {
@@ -232,7 +239,7 @@ export class MarketingManagerService {
 
   async failInterrupted() {
     const reviews = await this.d.store.failInterrupted(this.now());
-    return reviews + (await this.d.fixes?.failInterrupted(this.now()) ?? 0);
+    return reviews + (await this.d.fixes?.failInterrupted(this.now()) ?? 0) + (await this.failInterruptedBriefReviews());
   }
 
   private fixStore() {
@@ -247,7 +254,9 @@ export class MarketingManagerService {
     const fixes = this.fixStore();
     const video = await this.d.videos.getVideo(videoId);
     if (video.status === "QUEUED" || video.status === "RENDERING") throw new DomainError("VIDEO_BUSY", "This video is being made. Ask for a fix after it finishes.");
-    if (!video.outputAssetId || !(await this.d.store.notesFor(video.id, video.outputAssetId))) throw new DomainError("SCRIPT_FIX_NO_REVIEW", "Ask the Marketing Manager to review this video first.");
+    // A plan not made into a video yet is reviewed together with its fix; a finished video needs its review first.
+    if (video.outputAssetId && !(await this.d.store.notesFor(video.id, video.outputAssetId))) throw new DomainError("SCRIPT_FIX_NO_REVIEW", "Ask the Marketing Manager to review this video first.");
+    if (!video.outputAssetId && !this.d.agent?.reviewPlan) throw new DomainError("MARKETING_MANAGER_NOT_CONFIGURED", "Plan reviews are not set up on this server.");
     const [latest] = await fixes.latestForVideos([videoId]);
     if (latest && (latest.status === "PENDING" || latest.status === "RUNNING")) throw new DomainError("SCRIPT_FIX_BUSY", "Claude is already rewriting this script.");
     const timestamp = this.now();
@@ -265,8 +274,9 @@ export class MarketingManagerService {
       const agent = this.d.agent;
       if (!agent?.fixScript) throw new DomainError("MARKETING_MANAGER_NOT_CONFIGURED", "Script fixes are not set up on this server.");
       const video = await this.d.videos.getVideo(fix.videoId);
-      const notes = video.outputAssetId ? await this.d.store.notesFor(video.id, video.outputAssetId) : undefined;
-      if (!notes) throw new DomainError("SCRIPT_FIX_NO_REVIEW", "This video's review is gone. Ask the Marketing Manager again.");
+      const planOnly = !video.outputAssetId;
+      const stored = video.outputAssetId ? await this.d.store.notesFor(video.id, video.outputAssetId) : undefined;
+      if (!planOnly && !stored) throw new DomainError("SCRIPT_FIX_NO_REVIEW", "This video's review is gone. Ask the Marketing Manager again.");
       const batch = await this.d.videos.getBatch(video.batchId);
       const product = await this.d.products.getProduct(batch.productId);
       const found = (await this.d.results?.([video.id]).catch(() => ({} as Readonly<Record<string, VideoResults>>)))?.[video.id];
@@ -281,14 +291,24 @@ export class MarketingManagerService {
         const picture = scene.picture;
         sceneStills.push(!picture ? undefined : await look(picture.kind === "PHOTO" ? picture.photoAssetId : picture.kind === "CLIP" ? picture.assetId : picture.assetId ?? picture.photoAssetId));
       }
+      const facts = { name: product.name, facts: product.claims.map((claim) => claim.text), ...(product.creativeNotes ? { focus: product.creativeNotes } : {}) };
+      const pastResults = await this.learnings(batch.productId, video.id).catch(() => undefined);
+      let notes = stored, reviewUsage: ManagerUsage | undefined;
+      if (!notes) {
+        if (!agent.reviewPlan) throw new DomainError("MARKETING_MANAGER_NOT_CONFIGURED", "Plan reviews are not set up on this server.");
+        const reviewed = await agent.reviewPlan({ product: facts, plan: video.plan, targetDurationMs: batch.targetDurationMs, before, photos, sceneStills, ...(pastResults ? { pastResults } : {}) });
+        notes = reviewed.notes; reviewUsage = reviewed.usage;
+        // The review is kept even if the rewrite then fails: it is paid for.
+        await fixes.save({ ...fix, notes, usage: reviewed.usage, updatedAt: this.now() });
+      }
       const written = await agent.fixScript({
-        product: { name: product.name, facts: product.claims.map((claim) => claim.text), ...(product.creativeNotes ? { focus: product.creativeNotes } : {}) },
-        plan: video.plan, targetDurationMs: batch.targetDurationMs, notes, before, photos, sceneStills,
+        product: facts, plan: video.plan, targetDurationMs: batch.targetDurationMs, notes, before, photos, sceneStills, ...(pastResults ? { pastResults } : {}),
         ...(found?.ads.length ? { results: { ads: found.ads.length, ...(found.lifetime ? { lifetime: found.lifetime } : {}), ...(found.currency ? { currency: found.currency } : {}) } } : {})
       });
-      await fixes.save({ ...fix, status: "PROPOSED", after: written.after, changes: written.changes, byHand: written.byHand, usage: written.usage, updatedAt: this.now() });
+      await fixes.save({ ...fix, status: "PROPOSED", ...(planOnly ? { notes } : {}), after: written.after, changes: written.changes, byHand: written.byHand, usage: addUsage(reviewUsage, written.usage), updatedAt: this.now() });
     } catch (error) {
-      await fixes.save({ ...fix, status: "FAILED", error: message(error), updatedAt: this.now() });
+      const latest = await fixes.get(fix.id).catch(() => fix);
+      await fixes.save({ ...latest, status: "FAILED", error: message(error), updatedAt: this.now() });
     }
     return true;
   }
@@ -360,6 +380,117 @@ export class MarketingManagerService {
       }
     }
     return started;
+  }
+
+  /** A set's plan reviews for the page: what asking would cover, and the latest fix (with its review) per plan. */
+  async planReviewState(batchId: string) {
+    const videos = await this.d.videos.listVideos(batchId);
+    return { configured: Boolean(this.d.agent?.reviewPlan && this.d.fixes && this.d.plans), ...(await this.planReviewEstimate(batchId)), fixes: await this.fixesFor(videos.map((video) => video.id)) };
+  }
+
+  /** Plans in a set not made into videos yet, and what reviewing them would cost. */
+  async planReviewEstimate(batchId: string) {
+    const plans = await this.reviewablePlans(batchId);
+    return { plans: plans.length, costUsd: Math.round(plans.length * MANAGER_COST_PLAN * 100) / 100 };
+  }
+
+  private async reviewablePlans(batchId: string) {
+    const videos = (await this.d.videos.listVideos(batchId)).filter((video) => !video.outputAssetId && video.status !== "QUEUED" && video.status !== "RENDERING");
+    const latest = new Map((await this.fixesFor(videos.map((video) => video.id))).map((fix) => [fix.videoId, fix]));
+    // A plan already waiting for (or holding) a suggestion made from its current version is skipped.
+    return videos.filter((video) => { const fix = latest.get(video.id); return !fix || !(fix.status === "PENDING" || fix.status === "RUNNING" || (fix.status === "PROPOSED" && fix.basedOn === video.updatedAt)); });
+  }
+
+  /** Asks the Marketing Manager (in the worker; paid) to review every written plan in a set before its video is made, each with a suggested fix. */
+  async requestPlanReviews(batchId: string, requestedBy: string): Promise<Readonly<{ requested: number; costUsd: number }>> {
+    this.fixStore();
+    if (!this.d.agent?.reviewPlan) throw new DomainError("MARKETING_MANAGER_NOT_CONFIGURED", "Plan reviews are not set up on this server.");
+    const plans = await this.reviewablePlans(batchId);
+    if (!plans.length) throw new DomainError("PLAN_REVIEW_NOTHING", "Every plan here is made, being made or already has a suggestion.");
+    for (const plan of plans) await this.requestFix(plan.id, requestedBy);
+    return { requested: plans.length, costUsd: Math.round(plans.length * MANAGER_COST_PLAN * 100) / 100 };
+  }
+
+  /**
+   * What this product's earlier videos did, for new briefs, plans and reviews to learn from: real Meta results and the
+   * Marketing Manager's notes per angle and hook. Undefined when there is nothing yet.
+   */
+  async learnings(productId: string, exceptVideoId?: string): Promise<ProductLearnings | undefined> {
+    const videos = (await this.productVideos(productId)).filter((video) => video.outputAssetId && video.id !== exceptVideoId);
+    if (!videos.length) return undefined;
+    const results = (await this.d.results?.(videos.map((video) => video.id)).catch(() => ({} as Readonly<Record<string, VideoResults>>))) ?? {};
+    const rows = [];
+    for (const video of videos) {
+      const found = results[video.id], metrics = found?.lifetime;
+      const notes = await this.d.store.notesFor(video.id, video.outputAssetId!);
+      if (!metrics && !notes) continue;
+      const plan = video.plan, round = (value: number, digits = 2) => Math.round(value * 10 ** digits) / 10 ** digits;
+      rows.push({
+        title: plan.title.slice(0, 120), ...(plan.angle ? { angle: plan.angle.slice(0, 120) } : {}), ...(plan.format ? { format: plan.format } : {}), ...(plan.hookType ? { hookType: plan.hookType } : {}),
+        onScreenHook: plan.hookText.slice(0, 120), firstSpokenWords: plan.voiceover.split(/\s+/).slice(0, 14).join(" "),
+        ...(metrics ? { results: { spend: round(metrics.spend), purchases: metrics.purchases, ...(metrics.roas !== undefined ? { roas: round(metrics.roas) } : {}), ...(metrics.hookRate !== undefined ? { hookRate: round(metrics.hookRate, 3) } : {}), ...(metrics.holdRate !== undefined ? { holdRate: round(metrics.holdRate, 3) } : {}), ...(metrics.linkCtr !== undefined ? { linkCtr: round(metrics.linkCtr, 4) } : {}), ...(found?.currency ? { currency: found.currency } : {}) } } : {}),
+        ...(notes ? { managerNotes: { verdict: notes.verdict, score: notes.score, angle: notes.angle, mustFix: notes.mustFix.slice(0, 2), strengths: notes.strengths.slice(0, 2) } } : {})
+      });
+    }
+    if (!rows.length) return undefined;
+    rows.sort((a, b) => (b.results?.spend ?? -1) - (a.results?.spend ?? -1));
+    return { videos: rows.slice(0, LEARNINGS_MAX), note: "This product's earlier videos with real Meta results (lifetime) and/or the Marketing Manager's notes, most spend first." };
+  }
+
+  /** Asks the Marketing Manager (in the worker; paid) to comment on a brief's angles and hooks before the owner keeps angles. */
+  async requestBriefReview(batchId: string, requestedBy: string): Promise<BriefReview> {
+    if (!this.d.agent?.reviewBrief) throw new DomainError("MARKETING_MANAGER_NOT_CONFIGURED", "Brief reviews are not set up on this server.");
+    const batch = await this.d.videos.getBatch(batchId);
+    if (batch.status !== "BRIEF_READY") throw new DomainError("CREATIVE_BRIEF_NOT_READY", "This brief is not waiting for approval.");
+    const old = batch.providerMetadata.briefReview as BriefReview | undefined;
+    if (old?.status === "PENDING" || old?.status === "RUNNING") throw new DomainError("BRIEF_REVIEW_BUSY", "The Marketing Manager is already reviewing this brief.");
+    const timestamp = this.now();
+    const review: BriefReview = { status: "PENDING", requestedBy, requestedAt: timestamp, updatedAt: timestamp };
+    await this.d.videos.updateBatch({ ...batch, providerMetadata: { ...batch.providerMetadata, briefReview: review }, updatedAt: timestamp });
+    return review;
+  }
+
+  /** Saves a brief review onto the batch as it is now (the owner may have kept angles meanwhile). */
+  private async saveBriefReview(batchId: string, review: BriefReview) {
+    const batch = await this.d.videos.getBatch(batchId);
+    await this.d.videos.updateBatch({ ...batch, providerMetadata: { ...batch.providerMetadata, briefReview: review } });
+  }
+
+  /** Runs the oldest waiting brief review; false when none waits. A failure is recorded, never repeated by itself. */
+  async runNextBriefReview(): Promise<boolean> {
+    const agent = this.d.agent;
+    const waiting = (await this.d.videos.listBatches()).filter((batch) => (batch.providerMetadata.briefReview as BriefReview | undefined)?.status === "PENDING")
+      .sort((a, b) => String((a.providerMetadata.briefReview as BriefReview).requestedAt).localeCompare(String((b.providerMetadata.briefReview as BriefReview).requestedAt)))[0];
+    if (!waiting) return false;
+    const asked = waiting.providerMetadata.briefReview as BriefReview;
+    await this.saveBriefReview(waiting.id, { ...asked, status: "RUNNING", updatedAt: this.now() });
+    try {
+      if (!agent?.reviewBrief) throw new DomainError("MARKETING_MANAGER_NOT_CONFIGURED", "Brief reviews are not set up on this server.");
+      const brief = waiting.providerMetadata.brief as CreativeBrief | undefined;
+      if (!brief) throw new DomainError("CREATIVE_BRIEF_INVALID", "This set has no brief to review.");
+      const product = await this.d.products.getProduct(waiting.productId);
+      const pastResults = await this.learnings(waiting.productId).catch(() => undefined);
+      const answer = await agent.reviewBrief({
+        product: { name: product.name, facts: product.claims.map((claim) => claim.text), ...(product.creativeNotes ? { focus: product.creativeNotes } : {}) },
+        brief, videoCount: waiting.requestedCount, targetSeconds: waiting.targetDurationMs / 1000, ...(pastResults ? { pastResults } : {})
+      });
+      await this.saveBriefReview(waiting.id, { ...asked, status: "READY", summary: answer.summary, angles: answer.angles, missing: answer.missing, usage: answer.usage, updatedAt: this.now() });
+    } catch (error) {
+      await this.saveBriefReview(waiting.id, { ...asked, status: "FAILED", error: message(error).slice(0, 500), updatedAt: this.now() });
+    }
+    return true;
+  }
+
+  /** Brief reviews cut off by a restart become FAILED (never repeated: they are paid calls). */
+  private async failInterruptedBriefReviews() {
+    let count = 0;
+    for (const batch of await this.d.videos.listBatches()) {
+      const review = batch.providerMetadata.briefReview as BriefReview | undefined;
+      if (review?.status !== "RUNNING") continue;
+      await this.saveBriefReview(batch.id, { ...review, status: "FAILED", error: "The server restarted during this review. Ask again.", updatedAt: this.now() });
+      count++;
+    }
+    return count;
   }
 
   async discardFix(fixId: string): Promise<ScriptFix> {

@@ -542,6 +542,31 @@ export type VideoPlanInput = Readonly<{
   photos: readonly Readonly<{ index: number; label: string; mimeType: string; bytesBase64: string }>[];
   /** Absent when there is no winner. madeForOtherProduct names the winner's own product when the videos are for a different one. */
   winner?: Readonly<{ name: string; madeForOtherProduct?: string; report?: unknown; dna?: unknown; measurements?: unknown; metaResults?: unknown }>;
+  /** What this product's earlier videos did: real Meta results and the Marketing Manager's notes per angle and hook (ProductLearnings). */
+  pastResults?: ProductLearnings;
+  /** When writing scripts after the Marketing Manager reviewed the brief: its summary and notes on the kept angles. */
+  managerBriefNotes?: Readonly<{ summary?: string; angles: readonly Readonly<{ angleId: string; verdict: string; reason: string; betterHook?: string }>[] }>;
+}>;
+
+/** One earlier video of a product, for new briefs and scripts to learn from. */
+export type ProductLearning = Readonly<{
+  title: string; angle?: string; format?: string; hookType?: string; onScreenHook: string; firstSpokenWords: string;
+  results?: Readonly<{ spend: number; purchases: number; roas?: number; hookRate?: number; holdRate?: number; linkCtr?: number; currency?: string }>;
+  managerNotes?: Readonly<{ verdict: string; score: number; angle: string; mustFix: readonly string[]; strengths: readonly string[] }>;
+}>;
+export type ProductLearnings = Readonly<{ videos: readonly ProductLearning[]; note: string }>;
+
+/** The Marketing Manager's comments on a creative brief, before the owner keeps angles. Kept on the batch (providerMetadata.briefReview). */
+export const BRIEF_ANGLE_VERDICTS = ["KEEP", "MAYBE", "DROP"] as const;
+export type BriefAngleVerdict = (typeof BRIEF_ANGLE_VERDICTS)[number];
+export type BriefReview = Readonly<{
+  status: "PENDING" | "RUNNING" | "READY" | "FAILED";
+  summary?: string;
+  angles?: readonly Readonly<{ angleId: string; verdict: BriefAngleVerdict; reason: string; betterHook?: string }>[];
+  /** Angles or buyers the brief missed. */
+  missing?: readonly string[];
+  usage?: Readonly<{ model: string; inputTokens: number; outputTokens: number; costUsd: number }>; error?: string;
+  requestedBy: string; requestedAt: string; updatedAt: string;
 }>;
 
 export type CreativeWinnerReportStatus = "PENDING" | "READY" | "FAILED";
@@ -1777,6 +1802,8 @@ export type ScriptFix = Readonly<{
   usage?: Readonly<{ model: string; inputTokens: number; outputTokens: number; costUsd: number }>; error?: string;
   /** Approved with "remake" while new AI images are being made: the worker remakes the video once they are ready. */
   remakeWhenReady?: boolean;
+  /** For a plan not made into a video yet: the Marketing Manager's review of the plan, written with this fix. */
+  notes?: VideoManagerNotes;
   requestedBy: string; createdAt: string; updatedAt: string;
 }>;
 export interface ScriptFixRepository {

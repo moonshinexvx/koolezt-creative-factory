@@ -7,6 +7,7 @@ import { PublisherClient } from "./publisher.js";
 import { TelegramNotifier } from "./telegram.js";
 import { AdResultsService, MarketingManagerService, AdResearchService, BreedAutopilotService, BreedPapercutService, BreedVideoService, CompositionProviderRegistry, landingImage, CreativeDnaService, CreativeFactoryService, CreativeStrategyService, isMetaVideoUrl, MetaWinnerService, StoreProductImporter, VideoProviderRegistry, WinnerJobRunner, WinnerVideoService } from "@koolezt/application";
 import { DomainError } from "@koolezt/domain";
+import type { ProductLearnings } from "@koolezt/domain";
 import { PostgresAdResultsStore, PostgresMarketingReviewStore, PostgresScriptFixStore, DesktopCompositionProvider, PostgresAdResearchStore, PostgresBreedArtStore, PostgresBreedAutopilotStore, PostgresBreedClipStore, PostgresBreedVideoStore, PostgresCreativeDnaStore, PostgresWinnerJobStore, PostgresWinnerVideoStore, PostgresCreativeStrategyStore, PostgresDesktopRenderJobStore, PostgresDurableMediaAssetCatalog, PostgresPlanRenderJobStore, PostgresRenderSettingsStore, PostgresExternalMediaStagingStore, PostgresFactoryRepository, PostgresMediaAssetCatalog, PostgresRenderWorkerIdentityStore, PostgresProjectArchiveStore, PostgresVariantCreativePackageStore, PostgresVariantFactoryStore, createPostgresPool } from "@koolezt/infrastructure";
 import { CloudflareAccessVerifier } from "./browser-auth.js";
 import { reviewFrameTimes, videoFrame, PlanVideoRenderer, DurableReadyPublisher, FakeExternalMediaDeliveryProvider, FfmpegCreativeDnaPreprocessor, FfprobeMediaInspector, HybridDurableMediaStore, InlineCompositionOutputIngestor, LocalReadyPublisher, LocalStorageProvider, S3DurableMediaStore, S3ExternalMediaDeliveryProvider, StorageBackedMediaInspector } from "@koolezt/media";
@@ -192,6 +193,7 @@ export function createRuntime(env = process.env) {
     musicRoot: resolve(env.MUSIC_ROOT ?? "var/music"), ...(dnaTranscriber ? { transcriber: dnaTranscriber } : {}),
     voiceProfileId: env.OPENAI_VOICE_NAME ?? "marin", maxLoadAverage: Number(env.VIDEO_RENDER_MAX_LOAD ?? "2.5"),
     planRenders, desktopWorkerOnline, pcWaitMs: Number(env.PC_RENDER_WAIT_MS ?? String(10 * 60_000)), adRenderPlace: () => renderSettings.adVideos(),
+    learnings: (productId: string): Promise<ProductLearnings | undefined> => marketingManager.learnings(productId),
     ...(env.OPENAI_API_KEY ? { sceneImages: new OpenAISceneImageProvider({ apiKey: env.OPENAI_API_KEY, model: env.OPENAI_IMAGE_MODEL ?? OPENAI_IMAGE_DEFAULT_MODEL, quality: env.OPENAI_IMAGE_QUALITY ?? "low", size: env.OPENAI_IMAGE_SIZE ?? "720x1280" }) } : {}) });
   const winnerJobRunner = new WinnerJobRunner({ jobs: winnerJobs, handlers: { ANALYZE_WINNER: (job) => creativeDnaService.runJob(job), WRITE_CREATIVE_BRIEF: (job) => winnerVideos.writeBrief(job), WRITE_VIDEO_PLANS: (job) => winnerVideos.writePlans(job), RENDER_VIDEO: (job) => winnerVideos.renderVideo(job), GENERATE_SCENE_IMAGES: (job) => winnerVideos.generateSceneImages(job) } });
   // Product import reads only the owner's own store (public Shopify product data); other hosts are refused.

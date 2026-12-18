@@ -163,6 +163,8 @@ const runFixes = async () => {
   if (fixRunning || stopping) return;
   fixRunning = true;
   try {
+    // Brief reviews first: the owner is waiting on them to keep angles.
+    while (!stopping && await runtime.marketingManager.runNextBriefReview()) { /* one at a time */ }
     while (!stopping && await runtime.marketingManager.runNextFix()) { /* one fix at a time */ }
     // Approved fixes that made new AI images: remake the video once the images are ready.
     if (!stopping) { const started = await runtime.marketingManager.remakeWhenImagesReady(); if (started) console.info("remakes started after new scene images", { started }); }

@@ -220,6 +220,21 @@ export function buildServer(runtime: Runtime = createRuntime()) {
     return runtime.marketingManager.request(input.productId, input.pickCount, actor(request));
   });
   // Script fixes: Claude rewrites a reviewed video's script (paid, in the worker); nothing changes until the owner approves.
+  // The Marketing Manager before videos are made: a set's brief, and its written plans (each with a suggested fix).
+  app.get("/api/marketing/plan-reviews/:batchId", async (request) => {
+    const batchId = z.string().uuid().parse((request.params as { batchId: string }).batchId);
+    return runtime.marketingManager.planReviewState(batchId);
+  });
+  app.post("/api/marketing/plan-reviews/:batchId", async (request, reply) => {
+    ownerOnly(request);
+    const batchId = z.string().uuid().parse((request.params as { batchId: string }).batchId);
+    return reply.code(202).send(await runtime.marketingManager.requestPlanReviews(batchId, actor(request)));
+  });
+  app.post("/api/marketing/brief-reviews/:batchId", async (request, reply) => {
+    ownerOnly(request);
+    const batchId = z.string().uuid().parse((request.params as { batchId: string }).batchId);
+    return reply.code(202).send(await runtime.marketingManager.requestBriefReview(batchId, actor(request)));
+  });
   app.post("/api/marketing/fixes", async (request) => {
     ownerOnly(request);
     const input = body(z.object({ videoId: z.string().uuid() }), request.body);
