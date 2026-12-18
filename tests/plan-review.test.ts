@@ -112,6 +112,23 @@ describe("Marketing Manager before videos are made", () => {
     expect(agent.reviewPlan).toHaveBeenCalledTimes(1);
   });
 
+  it("reviews a remade video (a new file with no review yet) before fixing it, and keeps that review for the file", async () => {
+    const { service, fixes, agent } = await setup();
+    // Plan three is a finished video whose file was never reviewed (as after a remake).
+    await service.requestFix(P3, "owner");
+    await service.runNextFix();
+    expect(agent.reviewVideo).toHaveBeenCalledTimes(1);
+    expect(agent.reviewPlan).not.toHaveBeenCalled();
+    expect((agent.fixScript.mock.calls[0] as any[])[0].notes.verdict).toBe("RUN");
+    const [fix] = await fixes.latestForVideos([P3]);
+    expect(fix).toMatchObject({ status: "PROPOSED", notes: { verdict: "RUN", score: 8 }, usage: { costUsd: 0.22 } });
+    // The next fix for the same file reuses that review.
+    await service.discardFix(fix!.id);
+    await service.requestFix(P3, "owner");
+    await service.runNextFix();
+    expect(agent.reviewVideo).toHaveBeenCalledTimes(1);
+  });
+
   it("reviews a brief in the worker and keeps the notes on the set; a failure or restart is recorded, not repeated", async () => {
     const { service, videos, agent } = await setup();
     await expect(service.requestBriefReview(BATCH, "owner")).rejects.toMatchObject({ code: "CREATIVE_BRIEF_NOT_READY" });

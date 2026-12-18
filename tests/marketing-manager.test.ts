@@ -312,9 +312,9 @@ describe("Marketing Manager script fixes", () => {
     expect(plans.makeVideo).not.toHaveBeenCalled();
     expect((await videos.getVideo(V1)).status).toBe("PLANNED");
     expect((await service.fixesFor([V1])).map((fix) => fix.id)).toEqual([third.id]);
-    // A video with no review (or a remade file) cannot be fixed until reviewed.
+    // A remade file with no review yet can still be fixed: the fix reviews it first (tests/plan-review.test.ts).
     await videos.updateVideo({ ...(await videos.getVideo(V1)), outputAssetId: "asset-new", status: "READY" });
-    await expect(service.requestFix(V1, "owner")).rejects.toMatchObject({ code: "SCRIPT_FIX_NO_REVIEW" });
+    expect((await service.requestFix(V1, "owner")).status).toBe("PENDING");
     void store;
   });
 

@@ -147,6 +147,7 @@ The new VPS runs only Creative Factory and Publisher, so **ad videos render on t
 - **Paper (breed and idea) videos always render on the PC:** they record a 3D page in a browser, which the server has no graphics card for. They wait for the PC to be on.
 
 ### Marketing Manager and ad results (branch `claude/marketing-manager`, 2026-12-17)
+- **Fixing a remade video (2026-12-18):** after an approved fix is remade, the video box shows **Review the remade video and fix it** (about $0.25). A fix for a video file with no review yet reviews that file first (stills, script, results), saves the notes for it, then writes the fix; the review is kept even if the rewrite fails.
 - **Sending a remade video to Publisher (2026-12-18):** Publisher refuses a new version of a video it already approved (`ALREADY_APPROVED`). Creative Factory then sends the remake as a new post with ref `cf-video:<videoId>:<outputAssetId>`, so the running ad keeps the old video and the remake waits for approval. Ad results from both posts count for the same video.
 - **No square store photos in scenes (2026-12-18):** store product photos are square mockups and look wrong in a 9:16 video, so a suggested fix can no longer put one in a scene (the USE_PHOTO choice is gone). A picture change is always a new vertical AI image made from the right store photo (the product is copied from it). The owner can still choose any picture by hand in the plan editor.
 - **Before videos are made (branch `claude/plan-review`, 2026-12-18, migration 0041):**

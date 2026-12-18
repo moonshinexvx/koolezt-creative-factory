@@ -158,18 +158,21 @@ export function MarketingManager({ productId, productName, titles = {} }: Readon
   const STATUS: Record<string, string> = { QUEUED: "waiting to be remade", RENDERING: "being remade", PLANNED: "approved, not remade yet: click Make video on its plan", FAILED: "the remake failed: see its plan" };
   const fixBox = (id: string, n: Notes) => {
     const fix = fixOf(id), status = state.statuses?.[id];
-    const canAsk = state.configured.manager && (n.mustFix.length > 0 || n.shouldFix.length > 0) && status !== "QUEUED" && status !== "RENDERING";
+    // After an approved fix was remade, the new file can be reviewed and fixed again in one go.
+    const remade = fix?.status === "APPLIED" && !fix.remakeWhenReady && status === "READY";
+    const canAsk = state.configured.manager && (remade || n.mustFix.length > 0 || n.shouldFix.length > 0) && status !== "QUEUED" && status !== "RENDERING";
     const ask = <button className="compact" disabled={working} onClick={() => void run(() => api("/api/marketing/fixes", "POST", { videoId: id }), "Could not ask for a fix.")}>Fix this video (about $0.15)</button>;
-    if (fix?.status === "PENDING" || fix?.status === "RUNNING") return <p className="notice small">Claude is looking at the pictures and rewriting this video's plan… about a minute.</p>;
-    if (fix?.status === "PROPOSED") return <FixPanel key={fix.id} fix={fix} working={working}
+    if (fix?.status === "PENDING" || fix?.status === "RUNNING") return <p className="notice small">Claude is looking at the video and rewriting its plan… about a minute{fix.notes ? "" : " or two"}.</p>;
+    if (fix?.status === "PROPOSED") return <>{fix.notes && <div className="small"><b>New review of this video:</b> <span className={`mm-verdict ${fix.notes.verdict.toLowerCase()}`}>{fix.notes.verdict} · {fix.notes.score}/10</span> {fix.notes.summary}{fix.notes.mustFix.length > 0 && <div className="mm-must"><b>Must fix:</b> {fix.notes.mustFix.join(" · ")}</div>}</div>}<FixPanel key={fix.id} fix={fix} working={working}
       onApply={(after, remake) => void run(() => api(`/api/marketing/fixes/${fix.id}/apply`, "POST", { after, remake }), "Could not apply the fix.")}
-      onDiscard={() => void run(() => api(`/api/marketing/fixes/${fix.id}/discard`, "POST", {}), "Could not discard the fix.")} />;
+      onDiscard={() => void run(() => api(`/api/marketing/fixes/${fix.id}/discard`, "POST", {}), "Could not discard the fix.")} /></>;
     return <div className="small">
       {fix?.status === "APPLIED" && fix.remakeWhenReady && <span className="notice">Approved; making the new AI images, then the video is remade. </span>}
       {fix?.status === "APPLIED" && fix.error && <span className="error">{fix.error} </span>}
       {fix?.status === "APPLIED" && !fix.remakeWhenReady && <span className="mm-applied">Script fix approved {new Date(fix.updatedAt).toLocaleString()}{status && STATUS[status] ? ` · ${STATUS[status]}` : status === "READY" ? " · remade" : ""}. </span>}
       {fix?.status === "FAILED" && <span className="error">The script fix failed: {fix.error} </span>}
       {canAsk && fix?.status !== "APPLIED" && ask}
+      {canAsk && remade && <button className="compact" disabled={working} onClick={() => void run(() => api("/api/marketing/fixes", "POST", { videoId: id }), "Could not ask for a fix.")}>Review the remade video and fix it (about $0.25)</button>}
     </div>;
   };
 

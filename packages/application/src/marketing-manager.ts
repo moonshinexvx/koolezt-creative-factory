@@ -254,8 +254,8 @@ export class MarketingManagerService {
     const fixes = this.fixStore();
     const video = await this.d.videos.getVideo(videoId);
     if (video.status === "QUEUED" || video.status === "RENDERING") throw new DomainError("VIDEO_BUSY", "This video is being made. Ask for a fix after it finishes.");
-    // A plan not made into a video yet is reviewed together with its fix; a finished video needs its review first.
-    if (video.outputAssetId && !(await this.d.store.notesFor(video.id, video.outputAssetId))) throw new DomainError("SCRIPT_FIX_NO_REVIEW", "Ask the Marketing Manager to review this video first.");
+    // A plan not made yet, or a video file not reviewed yet (for example a remake), is reviewed together with its fix.
+    if (video.outputAssetId && !this.d.frames && !(await this.d.store.notesFor(video.id, video.outputAssetId))) throw new DomainError("SCRIPT_FIX_NO_REVIEW", "Ask the Marketing Manager to review this video first.");
     if (!video.outputAssetId && !this.d.agent?.reviewPlan) throw new DomainError("MARKETING_MANAGER_NOT_CONFIGURED", "Plan reviews are not set up on this server.");
     const [latest] = await fixes.latestForVideos([videoId]);
     if (latest && (latest.status === "PENDING" || latest.status === "RUNNING")) throw new DomainError("SCRIPT_FIX_BUSY", "Claude is already rewriting this script.");
@@ -276,7 +276,6 @@ export class MarketingManagerService {
       const video = await this.d.videos.getVideo(fix.videoId);
       const planOnly = !video.outputAssetId;
       const stored = video.outputAssetId ? await this.d.store.notesFor(video.id, video.outputAssetId) : undefined;
-      if (!planOnly && !stored) throw new DomainError("SCRIPT_FIX_NO_REVIEW", "This video's review is gone. Ask the Marketing Manager again.");
       const batch = await this.d.videos.getBatch(video.batchId);
       const product = await this.d.products.getProduct(batch.productId);
       const found = (await this.d.results?.([video.id]).catch(() => ({} as Readonly<Record<string, VideoResults>>)))?.[video.id];
@@ -294,6 +293,15 @@ export class MarketingManagerService {
       const facts = { name: product.name, facts: product.claims.map((claim) => claim.text), ...(product.creativeNotes ? { focus: product.creativeNotes } : {}) };
       const pastResults = await this.learnings(batch.productId, video.id).catch(() => undefined);
       let notes = stored, reviewUsage: ManagerUsage | undefined;
+      const resultsView = found?.ads.length ? { ads: found.ads.length, ...(found.lifetime ? { lifetime: found.lifetime } : {}), ...(found.last7Days ? { last7Days: found.last7Days } : {}), ...(found.currency ? { currency: found.currency } : {}) } : undefined;
+      if (!notes && !planOnly) {
+        // A finished video file with no review yet (a remake): review it first, as "Ask again" would, and keep the notes for it.
+        if (!this.d.frames) throw new DomainError("SCRIPT_FIX_NO_REVIEW", "Ask the Marketing Manager to review this video first.");
+        const reviewed = await agent.reviewVideo({ product: facts, plan: video.plan, ...(video.durationMs ? { durationMs: video.durationMs } : {}), ...(resultsView ? { results: resultsView } : {}), frames: await this.d.frames(video) });
+        notes = reviewed.notes; reviewUsage = reviewed.usage;
+        await this.d.store.saveNotes(video.id, video.outputAssetId!, reviewed.notes, agent.model, this.now());
+        await fixes.save({ ...fix, notes, usage: reviewed.usage, updatedAt: this.now() });
+      }
       if (!notes) {
         if (!agent.reviewPlan) throw new DomainError("MARKETING_MANAGER_NOT_CONFIGURED", "Plan reviews are not set up on this server.");
         const reviewed = await agent.reviewPlan({ product: facts, plan: video.plan, targetDurationMs: batch.targetDurationMs, before, photos, sceneStills, ...(pastResults ? { pastResults } : {}) });
@@ -305,7 +313,7 @@ export class MarketingManagerService {
         product: facts, plan: video.plan, targetDurationMs: batch.targetDurationMs, notes, before, photos, sceneStills, ...(pastResults ? { pastResults } : {}),
         ...(found?.ads.length ? { results: { ads: found.ads.length, ...(found.lifetime ? { lifetime: found.lifetime } : {}), ...(found.currency ? { currency: found.currency } : {}) } } : {})
       });
-      await fixes.save({ ...fix, status: "PROPOSED", ...(planOnly ? { notes } : {}), after: written.after, changes: written.changes, byHand: written.byHand, usage: addUsage(reviewUsage, written.usage), updatedAt: this.now() });
+      await fixes.save({ ...fix, status: "PROPOSED", ...(planOnly || reviewUsage ? { notes } : {}), after: written.after, changes: written.changes, byHand: written.byHand, usage: addUsage(reviewUsage, written.usage), updatedAt: this.now() });
     } catch (error) {
       const latest = await fixes.get(fix.id).catch(() => fix);
       await fixes.save({ ...latest, status: "FAILED", error: message(error), updatedAt: this.now() });
