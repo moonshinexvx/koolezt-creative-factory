@@ -171,3 +171,5 @@ button.link { background: none; border: 0; padding: 0; color: #3b6fd8; cursor: p
 .mm-angle-note { color: #4b3a8a; }
 .mm-plans { margin: 12px 0; padding: 10px 12px; border: 1px solid #e4def7; border-radius: 8px; background: #fcfbff; }
 .mm-plan-review { margin-top: 10px; padding-top: 8px; border-top: 1px solid #eee; }
+/* Marketing Manager: checking plans and videos against the product facts. */
+.mm-facts { margin: 12px 0; padding: 10px 12px; border: 1px solid #f0dcc0; border-radius: 8px; background: #fffaf2; }

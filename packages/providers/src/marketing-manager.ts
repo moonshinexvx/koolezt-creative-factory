@@ -3,6 +3,9 @@ import { BRIEF_ANGLE_VERDICTS, DomainError, HOOK_POSITIONS, MANAGER_CHECKS, MANA
 import type { BriefAngleVerdict, CreativeBrief, ManagerPicks, MetaAdMetrics, ProductLearnings, ScenePicture, ScriptText, VideoManagerNotes, VideoPlan } from "@koolezt/domain";
 import { schemaViolation, toClaudeSchema, type ClaudeEffort } from "./claude-creative.js";
 
+/** The product facts and store photos are the truth about the product; anything that contradicts them is fixed first. */
+export const PRODUCT_TRUTH_RULE = "The product facts and the store's product photos are the truth about the product: its shape, its parts (for example how many stakes it stands on), materials, sizes, finish and what is included. Any spoken line, caption, ad text or scene picture description that contradicts them is a must-fix, even when an earlier review, the current script or a current picture says otherwise.";
+
 // Claude Opus 5.5 list prices (USD per million tokens), for the cost shown on each review.
 const PRICE_IN = 4, PRICE_OUT = 20, PRICE_CACHE_READ = 0.2;
 
@@ -15,8 +18,9 @@ Judge it like a media buyer about to spend money:
 - product: is the real product clearly visible and recognisable, and is the personalization (names, breed, photo) obvious?
 - message: one clear reason to buy, and a call to action that fits.
 - watchability: pacing, captions readable on a phone, nothing cut off or covering the product.
-- risk: claims that are not in the product facts, anything Meta could reject, anything that looks fake.
+- risk: claims that are not in the product facts, anything that contradicts them (see below), anything Meta could reject, anything that looks fake.
 Rate each STRONG, OK or WEAK.
+${PRODUCT_TRUTH_RULE}
 
 When there are results, they count more than your eye: spend with no purchases is a bad sign once spend is above about 2x a normal order; a hook rate (3-second views / impressions) under 0.20 is weak, above 0.30 strong; ROAS above 2 is good. Small spend (under $20) proves little either way.
 
@@ -56,8 +60,9 @@ Judge it like a media buyer deciding whether it is worth making:
 - product: will the real product be clearly seen and recognisable, and is the personalization (names, breed, photo) obvious?
 - message: one clear reason to buy, and a call to action that fits.
 - watchability: pacing, scene lengths, captions short enough to read on a phone, the voiceover fitting the length.
-- risk: claims that are not in the product facts, anything Meta could reject, anything that looks fake.
+- risk: claims that are not in the product facts, anything that contradicts them (see below), anything Meta could reject, anything that looks fake.
 Rate each STRONG, OK or WEAK.
+${PRODUCT_TRUTH_RULE}
 ${PAST_RESULTS_RULE}
 verdict: RUN (make it as it is), MAYBE (make it after the fixes), SKIP (not worth making). score: 1-10.
 angle: the selling angle in a few words. mustFix: only problems that would waste money or break a rule. shouldFix: improvements. Keep every line short, concrete and in plain English. Never invent results, facts or numbers.`;
@@ -70,6 +75,24 @@ export function briefReviewSchema(angleIds: readonly string[]) {
       // No cap: a repeated angle is dropped on our side, and a cap could cut a real one.
       angles: { type: "array", items: { type: "object", additionalProperties: false, required: ["angleId", "verdict", "reason", "betterHook"], properties: { angleId: { type: "string", enum: [...angleIds] }, verdict: { type: "string", enum: [...BRIEF_ANGLE_VERDICTS] }, reason: text(240), betterHook: text(80) } } },
       missing: lines(3, 240)
+    }
+  } as const;
+}
+
+export const MANAGER_FACTS_SYSTEM = `You are the Marketing Manager of Koolezt, a small US store selling personalized gifts. The owner changed or checked one product's facts. Check every plan and video of this product against the product's facts and its store photos, so no ad says or shows something about the product that is not true.
+
+You get the product's name, description and facts, a few store product photos, and for each plan or video: its words (on-screen hook, voiceover, captions, call to action, ad text) and each scene's picture description (what the AI image was asked to show).
+${PRODUCT_TRUTH_RULE}
+For each plan or video with a contradiction, list the problems: one short concrete line each, quoting the wrong words and saying what the facts or photos show instead (for example: "Scenes 1, 2, 3 and 5 describe two ground stakes; the photos and facts show one stake under the center"). Only real contradictions with the facts or photos: not taste, not style, not anything the facts do not cover. List only the videos with problems.
+summary: one or two sentences: how many need changes and the main reason. Plain English.`;
+
+export function factCheckSchema(videoIds: readonly string[]) {
+  return {
+    type: "object", additionalProperties: false, required: ["summary", "videos"],
+    properties: {
+      summary: text(400),
+      // No cap: the ids are limited to the given videos, and a repeat is dropped on our side.
+      videos: { type: "array", items: { type: "object", additionalProperties: false, required: ["videoId", "problems"], properties: { videoId: { type: "string", enum: [...videoIds] }, problems: lines(4, 280) } } }
     }
   } as const;
 }
@@ -89,6 +112,8 @@ Rules:
 - Keep the same scenes in the same order.
 - The voiceover is what is spoken, start to finish; keep it speakable in the target length (about 2.5 words a second) and make each scene's spoken line the part heard during that scene.
 - Use only the product facts. Never invent a material, size, price, discount, review or claim.
+- ${PRODUCT_TRUTH_RULE} Check every scene's picture description against the facts and the store photos, not only the review: a scene whose description contradicts them gets a NEW_AI_IMAGE with a corrected description, even if the review did not mention it.
+- The review may list reasons from a fact check: fix every one of them.
 - photoNumber is 0 when not used; imagePrompt is empty unless NEW_AI_IMAGE.
 - changes: each change in a few plain words and why (for example "Scene 5 gets a new AI image from product photo 2: the old one showed a square sign we do not sell").
 - byHand: only what you still cannot fix this way (for example "film the sign on a real door"), as a clear instruction. Empty when there are none.`;
@@ -182,6 +207,11 @@ export type ManagerBriefInput = Readonly<{
   product: Readonly<{ name: string; facts: readonly string[]; focus?: string }>;
   brief: CreativeBrief; videoCount: number; targetSeconds: number; winnerName?: string; pastResults?: ProductLearnings;
 }>;
+export type ManagerFactInput = Readonly<{
+  product: Readonly<{ name: string; description: string; facts: readonly string[] }>;
+  photos: readonly Readonly<{ label?: string; jpeg: Uint8Array }>[];
+  videos: readonly Readonly<{ videoId: string; plan: VideoPlan; made: boolean }>[];
+}>;
 export type ManagerPlanInput = Readonly<{
   product: Readonly<{ name: string; facts: readonly string[]; focus?: string }>;
   plan: VideoPlan; targetDurationMs: number; before: ScriptText; pastResults?: ProductLearnings;
@@ -267,6 +297,27 @@ export class ClaudeMarketingManager {
     const angles = value.angles.filter((angle) => !seen.has(angle.angleId) && seen.add(angle.angleId))
       .map((angle) => ({ angleId: angle.angleId, verdict: angle.verdict, reason: angle.reason, ...(angle.betterHook.trim() ? { betterHook: angle.betterHook.trim() } : {}) }));
     return { summary: value.summary, angles, missing: value.missing, usage };
+  }
+
+  /** Checks a product's plans and videos against its facts and store photos; returns only those with contradictions. */
+  async checkFacts(input: ManagerFactInput): Promise<Readonly<{ summary: string; videos: readonly Readonly<{ videoId: string; problems: readonly string[] }>[]; usage: ManagerCallUsage }>> {
+    const ids = input.videos.map((video) => video.videoId);
+    if (!ids.length) throw new DomainError("FACT_CHECK_NOTHING", "This product has no plans or videos to check.");
+    const payload = {
+      product: { name: input.product.name, description: input.product.description.slice(0, 5000), facts: input.product.facts.slice(0, 60) },
+      videos: input.videos.map(({ videoId, plan, made }) => ({
+        videoId, title: plan.title, made, onScreenHook: plan.hookText, voiceover: plan.voiceover, callToAction: plan.ctaText,
+        scenes: plan.scenes.map((scene, index) => ({ scene: index + 1, caption: scene.caption, picture: scene.sceneVideoAssetId ? "an uploaded video clip" : scene.imagePrompt ? scene.imagePrompt.slice(0, 900) : "a store product photo as it is" })),
+        adText: plan.adCopy ? { primaryText: plan.adCopy.primaryTexts[0] ?? "", headline: plan.adCopy.headlines[0] ?? "" } : undefined
+      }))
+    };
+    const content: Anthropic.ContentBlockParam[] = [{ type: "text", text: JSON.stringify(payload) }];
+    for (const [index, photo] of input.photos.slice(0, 4).entries()) content.push({ type: "text", text: `Store product photo ${index + 1}${photo.label ? ` (${photo.label.slice(0, 80)})` : ""}` }, { type: "image", source: { type: "base64", media_type: "image/jpeg", data: Buffer.from(photo.jpeg).toString("base64") } });
+    type Answer = { summary: string; videos: { videoId: string; problems: string[] }[] };
+    const { value, usage } = await this.call<Answer>(MANAGER_FACTS_SYSTEM, content, factCheckSchema(ids), 8_000);
+    const seen = new Set<string>();
+    const videos = value.videos.filter((video) => video.problems.length > 0 && !seen.has(video.videoId) && seen.add(video.videoId)).map((video) => ({ videoId: video.videoId, problems: video.problems }));
+    return { summary: value.summary, videos, usage };
   }
 
   /** Reviews a written plan before its video is made: the script, and the pictures that already exist. */

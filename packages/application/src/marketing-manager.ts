@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { combineAdMetrics, DomainError, HOOK_POSITIONS, VIDEO_PLAN_MOTIONS } from "@koolezt/domain";
+import { combineAdMetrics, DomainError, HOOK_POSITIONS, MANAGER_CHECKS, VIDEO_PLAN_MOTIONS } from "@koolezt/domain";
 import type {
-  AdResultsReader, AdResultsRepository, AdResultsSync, BriefReview, CreativeBrief, ManagerPicks, ProductLearnings, MarketingReview, MarketingReviewRepository, MetaAdMetrics, Product,
+  AdResultsReader, AdResultsRepository, AdResultsSync, BriefReview, CreativeBrief, FactCheck, FactCheckRepository, ManagerPicks, ProductLearnings, MarketingReview, MarketingReviewRepository, MetaAdMetrics, Product,
   PublishedAdVideo, ScenePicture, ScriptFix, ScriptFixRepository, ScriptScene, ScriptText, VideoAdResult, VideoManagerNotes, VideoPlan, WinnerVideo, WinnerVideoRepository
 } from "@koolezt/domain";
 
@@ -98,6 +98,7 @@ export interface MarketingManagerAgent {
   fixScript?(input: Readonly<{ product: Readonly<{ name: string; facts: readonly string[]; focus?: string }>; plan: VideoPlan; targetDurationMs: number; notes: VideoManagerNotes; results?: ManagerResultsView; pastResults?: ProductLearnings; before: ScriptText; photos: readonly Readonly<{ id: string; label?: string; jpeg?: Uint8Array }>[]; sceneStills: readonly (Uint8Array | undefined)[] }>): Promise<Readonly<{ after: ScriptText; changes: readonly string[]; byHand: readonly string[]; usage: ManagerUsage }>>;
   reviewPlan?(input: Readonly<{ product: Readonly<{ name: string; facts: readonly string[]; focus?: string }>; plan: VideoPlan; targetDurationMs: number; before: ScriptText; pastResults?: ProductLearnings; photos: readonly Readonly<{ id: string; label?: string; jpeg?: Uint8Array }>[]; sceneStills: readonly (Uint8Array | undefined)[] }>): Promise<Readonly<{ notes: VideoManagerNotes; usage: ManagerUsage }>>;
   reviewBrief?(input: Readonly<{ product: Readonly<{ name: string; facts: readonly string[]; focus?: string }>; brief: CreativeBrief; videoCount: number; targetSeconds: number; pastResults?: ProductLearnings }>): Promise<Readonly<{ summary: string; angles: NonNullable<BriefReview["angles"]>; missing: readonly string[]; usage: ManagerUsage }>>;
+  checkFacts?(input: Readonly<{ product: Readonly<{ name: string; description: string; facts: readonly string[] }>; photos: readonly Readonly<{ label?: string; jpeg: Uint8Array }>[]; videos: readonly Readonly<{ videoId: string; plan: VideoPlan; made: boolean }>[] }>): Promise<Readonly<{ summary: string; videos: readonly Readonly<{ videoId: string; problems: readonly string[] }>[]; usage: ManagerUsage }>>;
   choose(input: Readonly<{ product: Readonly<{ name: string }>; pickCount: number; videos: readonly Readonly<{ videoId: string; title: string; format?: string; hookType?: string; durationMs?: number; notes: VideoManagerNotes; results?: ManagerResultsView }>[] }>): Promise<Readonly<{ picks: ManagerPicks; usage: ManagerUsage }>>;
 }
 
@@ -107,6 +108,8 @@ export const MANAGER_PICK_MAX = 10;
 export const MANAGER_COST_PER_VIDEO = 0.1, MANAGER_COST_CHOICE = 0.05, MANAGER_COST_FIX = 0.15;
 /** A plan review is a review of the plan plus a fix; a brief review is one short call. */
 export const MANAGER_COST_PLAN = 0.2, MANAGER_COST_BRIEF = 0.05;
+/** A fact check reads every plan and video once; each video needing changes then gets a fix. */
+export const MANAGER_COST_FACT_CHECK = 0.15, MANAGER_FACT_FIX_MAX = 12;
 const LEARNINGS_MAX = 20;
 
 /** The parts of a plan a script fix may change. */
@@ -190,6 +193,7 @@ export class MarketingManagerService {
     results?: (videoIds: readonly string[]) => Promise<Readonly<Record<string, VideoResults>>>;
     /** Script fixes: where they are kept, and the video editor that applies an approved one (the same checks as a hand edit). */
     fixes?: ScriptFixRepository;
+    factChecks?: FactCheckRepository;
     plans?: Readonly<{
       editPlan(videoId: string, plan: unknown): Promise<WinnerVideo>;
       saveAdCopy(videoId: string, adCopy: unknown): Promise<WinnerVideo>;
@@ -239,7 +243,7 @@ export class MarketingManagerService {
 
   async failInterrupted() {
     const reviews = await this.d.store.failInterrupted(this.now());
-    return reviews + (await this.d.fixes?.failInterrupted(this.now()) ?? 0) + (await this.failInterruptedBriefReviews());
+    return reviews + (await this.d.fixes?.failInterrupted(this.now()) ?? 0) + (await this.failInterruptedBriefReviews()) + (await this.d.factChecks?.failInterrupted(this.now()) ?? 0);
   }
 
   private fixStore() {
@@ -250,18 +254,19 @@ export class MarketingManagerService {
   fixesFor(videoIds: readonly string[]) { return this.d.fixes ? this.d.fixes.latestForVideos(videoIds) : Promise.resolve([]); }
 
   /** Asks Claude (in the worker; paid) to rewrite a reviewed video's script from the review's notes. Nothing changes until the owner approves. */
-  async requestFix(videoId: string, requestedBy: string): Promise<ScriptFix> {
+  async requestFix(videoId: string, requestedBy: string, reasons?: readonly string[]): Promise<ScriptFix> {
     const fixes = this.fixStore();
     const video = await this.d.videos.getVideo(videoId);
     if (video.status === "QUEUED" || video.status === "RENDERING") throw new DomainError("VIDEO_BUSY", "This video is being made. Ask for a fix after it finishes.");
-    // A plan not made yet, or a video file not reviewed yet (for example a remake), is reviewed together with its fix.
-    if (video.outputAssetId && !this.d.frames && !(await this.d.store.notesFor(video.id, video.outputAssetId))) throw new DomainError("SCRIPT_FIX_NO_REVIEW", "Ask the Marketing Manager to review this video first.");
-    if (!video.outputAssetId && !this.d.agent?.reviewPlan) throw new DomainError("MARKETING_MANAGER_NOT_CONFIGURED", "Plan reviews are not set up on this server.");
+    // A plan not made yet, or a video file not reviewed yet (for example a remake), is reviewed together with its fix;
+    // a fix asked by a fact check starts from the fact check's reasons instead.
+    if (!reasons?.length && video.outputAssetId && !this.d.frames && !(await this.d.store.notesFor(video.id, video.outputAssetId))) throw new DomainError("SCRIPT_FIX_NO_REVIEW", "Ask the Marketing Manager to review this video first.");
+    if (!reasons?.length && !video.outputAssetId && !this.d.agent?.reviewPlan) throw new DomainError("MARKETING_MANAGER_NOT_CONFIGURED", "Plan reviews are not set up on this server.");
     const [latest] = await fixes.latestForVideos([videoId]);
     if (latest && (latest.status === "PENDING" || latest.status === "RUNNING")) throw new DomainError("SCRIPT_FIX_BUSY", "Claude is already rewriting this script.");
     const timestamp = this.now();
     if (latest?.status === "PROPOSED") await fixes.save({ ...latest, status: "DISCARDED", updatedAt: timestamp });
-    return fixes.create({ id: (this.d.id ?? randomUUID)(), videoId, status: "PENDING", basedOn: video.updatedAt, before: scriptTextOf(video.plan), requestedBy, createdAt: timestamp, updatedAt: timestamp });
+    return fixes.create({ id: (this.d.id ?? randomUUID)(), videoId, status: "PENDING", basedOn: video.updatedAt, before: scriptTextOf(video.plan), ...(reasons?.length ? { reasons: [...reasons] } : {}), requestedBy, createdAt: timestamp, updatedAt: timestamp });
   }
 
   /** Writes the oldest waiting fix; false when none waits. A failure is recorded, never repeated by itself. */
@@ -293,6 +298,12 @@ export class MarketingManagerService {
       const facts = { name: product.name, facts: product.claims.map((claim) => claim.text), ...(product.creativeNotes ? { focus: product.creativeNotes } : {}) };
       const pastResults = await this.learnings(batch.productId, video.id).catch(() => undefined);
       let notes = stored, reviewUsage: ManagerUsage | undefined;
+      if (fix.reasons?.length) {
+        // From a fact check: its reasons come first; no extra review is paid for.
+        notes = stored
+          ? { ...stored, mustFix: [...fix.reasons, ...stored.mustFix].slice(0, 8) }
+          : { verdict: "MAYBE", score: 5, angle: video.plan.angle ?? "", summary: "This plan or video no longer matches the product's facts or photos.", checks: Object.fromEntries(MANAGER_CHECKS.map((check) => [check, "OK"])) as VideoManagerNotes["checks"], strengths: [], mustFix: [...fix.reasons], shouldFix: [] };
+      }
       const resultsView = found?.ads.length ? { ads: found.ads.length, ...(found.lifetime ? { lifetime: found.lifetime } : {}), ...(found.last7Days ? { last7Days: found.last7Days } : {}), ...(found.currency ? { currency: found.currency } : {}) } : undefined;
       if (!notes && !planOnly) {
         // A finished video file with no review yet (a remake): review it first, as "Ask again" would, and keep the notes for it.
@@ -313,7 +324,7 @@ export class MarketingManagerService {
         product: facts, plan: video.plan, targetDurationMs: batch.targetDurationMs, notes, before, photos, sceneStills, ...(pastResults ? { pastResults } : {}),
         ...(found?.ads.length ? { results: { ads: found.ads.length, ...(found.lifetime ? { lifetime: found.lifetime } : {}), ...(found.currency ? { currency: found.currency } : {}) } } : {})
       });
-      await fixes.save({ ...fix, status: "PROPOSED", ...(planOnly || reviewUsage ? { notes } : {}), after: written.after, changes: written.changes, byHand: written.byHand, usage: addUsage(reviewUsage, written.usage), updatedAt: this.now() });
+      await fixes.save({ ...fix, status: "PROPOSED", ...(planOnly || reviewUsage || fix.reasons?.length ? { notes } : {}), after: written.after, changes: written.changes, byHand: written.byHand, usage: addUsage(reviewUsage, written.usage), updatedAt: this.now() });
     } catch (error) {
       const latest = await fixes.get(fix.id).catch(() => fix);
       await fixes.save({ ...latest, status: "FAILED", error: message(error), updatedAt: this.now() });
@@ -499,6 +510,67 @@ export class MarketingManagerService {
       count++;
     }
     return count;
+  }
+
+  /** The latest fact check of a product, for the page. */
+  latestFactCheck(productId: string) { return this.d.factChecks ? this.d.factChecks.latestForProduct(productId) : Promise.resolve(undefined); }
+
+  /** The plans and videos a fact check reads: all of the product's, newest first, except ones being made. */
+  private async factCheckVideos(productId: string) {
+    return (await this.productVideos(productId)).filter((video) => video.status !== "QUEUED" && video.status !== "RENDERING")
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, MANAGER_MAX_VIDEOS);
+  }
+
+  /**
+   * Asks the Marketing Manager (in the worker; paid) to check every plan and video of a product against its facts and
+   * photos, for example after the owner corrected the description. Each one that no longer matches gets a fix to approve.
+   */
+  async requestFactCheck(productId: string, requestedBy: string): Promise<FactCheck> {
+    const checks = this.d.factChecks;
+    if (!checks || !this.d.agent?.checkFacts || !this.d.fixes || !this.d.plans) throw new DomainError("MARKETING_MANAGER_NOT_CONFIGURED", "Fact checks are not set up on this server.");
+    await this.d.products.getProduct(productId);
+    const latest = await checks.latestForProduct(productId);
+    if (latest && (latest.status === "PENDING" || latest.status === "RUNNING")) throw new DomainError("FACT_CHECK_BUSY", "The Marketing Manager is already checking this product.");
+    const videos = await this.factCheckVideos(productId);
+    if (!videos.length) throw new DomainError("FACT_CHECK_NOTHING", "This product has no plans or videos to check.");
+    const timestamp = this.now();
+    return checks.create({ id: (this.d.id ?? randomUUID)(), productId, status: "PENDING", videoIds: videos.map((video) => video.id), requestedBy, createdAt: timestamp, updatedAt: timestamp });
+  }
+
+  /** Runs the oldest waiting fact check, then asks a fix for each video with problems; false when none waits. Never repeated. */
+  async runNextFactCheck(): Promise<boolean> {
+    const checks = this.d.factChecks;
+    if (!checks) return false;
+    const check = await checks.claimNext(this.now());
+    if (!check) return false;
+    try {
+      const agent = this.d.agent;
+      if (!agent?.checkFacts) throw new DomainError("MARKETING_MANAGER_NOT_CONFIGURED", "Fact checks are not set up on this server.");
+      const product = await this.d.products.getProduct(check.productId);
+      const videos = (await Promise.all(check.videoIds.map((id) => this.d.videos.getVideo(id).catch(() => undefined)))).filter((video): video is WinnerVideo => Boolean(video));
+      if (!videos.length) throw new DomainError("FACT_CHECK_NOTHING", "This product has no plans or videos to check.");
+      const photos = [];
+      for (const asset of product.assets.filter((item) => item.kind === "IMAGE").slice(0, 4)) {
+        const jpeg = this.d.still ? await this.d.still(asset.id, { storageKey: asset.storageKey, mimeType: asset.mimeType }).catch(() => undefined) : undefined;
+        if (jpeg) photos.push({ ...(asset.label ? { label: asset.label } : {}), jpeg });
+      }
+      const answer = await agent.checkFacts({
+        product: { name: product.name, description: product.description, facts: product.claims.map((claim) => claim.text) }, photos,
+        videos: videos.map((video) => ({ videoId: video.id, plan: video.plan, made: Boolean(video.outputAssetId) }))
+      });
+      // The check is paid for: keep it before asking the fixes.
+      const found = answer.videos.slice(0, MANAGER_FACT_FIX_MAX);
+      const result: Array<{ videoId: string; problems: readonly string[]; fixId?: string; skipped?: string }> = [];
+      for (const item of found) {
+        try { const fix = await this.requestFix(item.videoId, check.requestedBy, item.problems); result.push({ ...item, fixId: fix.id }); }
+        catch (error) { result.push({ ...item, skipped: message(error) }); }
+      }
+      for (const item of answer.videos.slice(MANAGER_FACT_FIX_MAX)) result.push({ ...item, skipped: `Only ${MANAGER_FACT_FIX_MAX} fixes are asked at once: check again after these.` });
+      await checks.save({ ...check, status: "READY", result: { summary: answer.summary, videos: result }, usage: answer.usage, updatedAt: this.now() });
+    } catch (error) {
+      await checks.save({ ...check, status: "FAILED", error: message(error), updatedAt: this.now() });
+    }
+    return true;
   }
 
   async discardFix(fixId: string): Promise<ScriptFix> {

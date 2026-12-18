@@ -390,5 +390,5 @@ export type { BreedResearchProduct, FreePhotoFinder } from "./breed-research.js"
 export { CommonsPhotoFinder, creditAuthor, freeLicence } from "./commons-photos.js";
 export { ClaudeAdResearchAnalyst, fitResearchNotes, GoogleSheetsReader, shortenNote } from "./ad-research.js";
 export type { GoogleServiceAccount, ResearchProduct, SheetTab } from "./ad-research.js";
-export { briefReviewSchema, ClaudeMarketingManager, fitToSchema, MANAGER_BRIEF_SYSTEM, MANAGER_FIX_SYSTEM, MANAGER_PICKS_SYSTEM, MANAGER_PLAN_SYSTEM, MANAGER_VIDEO_SYSTEM, managerPicksSchema, scriptFixSchema, videoNotesSchema } from "./marketing-manager.js";
-export type { ManagerBriefInput, ManagerCallUsage, ManagerChoiceInput, ManagerFixInput, ManagerPlanInput, ManagerResults, ManagerVideoInput } from "./marketing-manager.js";
+export { briefReviewSchema, ClaudeMarketingManager, factCheckSchema, fitToSchema, MANAGER_BRIEF_SYSTEM, MANAGER_FACTS_SYSTEM, PRODUCT_TRUTH_RULE, MANAGER_FIX_SYSTEM, MANAGER_PICKS_SYSTEM, MANAGER_PLAN_SYSTEM, MANAGER_VIDEO_SYSTEM, managerPicksSchema, scriptFixSchema, videoNotesSchema } from "./marketing-manager.js";
+export type { ManagerBriefInput, ManagerCallUsage, ManagerFactInput, ManagerChoiceInput, ManagerFixInput, ManagerPlanInput, ManagerResults, ManagerVideoInput } from "./marketing-manager.js";

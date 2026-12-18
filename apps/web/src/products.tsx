@@ -50,17 +50,27 @@ export function ProductsPage({ sidebar, products, onChanged, isOwner }: Readonly
   // Brings the store's changes into view when a resync finds them.
   useEffect(() => { if (changes) storeArea.current?.scrollIntoView({ behavior: "smooth", block: "center" }); }, [changes]);
   const selected = creating ? undefined : products.find((product) => product.id === selectedId);
-  const open = (product: any) => { setCreating(false); setSelectedId(product.id); setDraft(draftFrom(product)); setError(""); setNotice(""); setChanges(undefined); };
+  const open = (product: any) => { setFactsChanged(undefined); setCreating(false); setSelectedId(product.id); setDraft(draftFrom(product)); setError(""); setNotice(""); setChanges(undefined); };
   const run = async (action: () => Promise<void>, failure: string) => {
     setWorking(true); setError(""); setNotice("");
     try { await action(); } catch (reason) { setError(reason instanceof Error ? reason.message : failure); } finally { setWorking(false); }
   };
+  // Set after a save that changed the description or facts: offers the Marketing Manager's fact check.
+  const [factsChanged, setFactsChanged] = useState<string | undefined>();
+  const askFactCheck = (productId: string) => run(async () => {
+    await api("/api/marketing/fact-checks", "POST", { productId });
+    window.dispatchEvent(new CustomEvent("kcf:fact-check", { detail: productId }));
+    setFactsChanged(undefined);
+    setNotice("The Marketing Manager is checking this product's plans and videos against the new facts. Results and fixes appear in its box above, under \"Check against the product facts\".");
+  }, "Could not ask for the fact check.");
   const save = () => run(async () => {
     if (!draft.name.trim() || !draft.description.trim()) throw new Error("Give the product a name and a short description.");
+    const textChanged = Boolean(selected) && (draft.description.trim() !== String(selected.description ?? "").trim() || lines(draft.facts).join("\n") !== (selected.claims ?? []).map((claim: any) => claim.text).join("\n"));
     if (selected) await api(`/api/products/${selected.id}`, "PUT", productBody(draft, selected, undefined, storeKinds));
     else { const created = await api("/api/products", "POST", productBody(draft)); setSelectedId(created.id); setCreating(false); }
     await onChanged();
     setNotice("Saved.");
+    if (textChanged && selected) setFactsChanged(selected.id);
   }, "Could not save the product.");
   // Reads the product's public data from the store link: name, description, facts and photos.
   const importFromStore = () => run(async () => {
@@ -151,6 +161,11 @@ export function ProductsPage({ sidebar, products, onChanged, isOwner }: Readonly
       <div className="winner-actions"><button className="primary" disabled={working} onClick={() => void save()}>{working ? "Saving…" : selected ? "Save changes" : "Create product"}</button>
         {selected && <button disabled={working} onClick={() => void resync()} title="Get the current photos from the store again, and compare the description and facts with the store">Resync from store</button>}
         {selected && isOwner && <button className="danger" disabled={working} onClick={() => void remove()}>Delete product</button>}</div>
+      {factsChanged && selected?.id === factsChanged && <div className="store-changes card">
+        <b>The description or facts changed.</b> <span className="muted small">Plans and videos written before still use the old text and pictures.</span>
+        <div className="winner-actions"><button className="primary" disabled={working} onClick={() => void askFactCheck(factsChanged)}>Ask the Marketing Manager to check them (about $0.15, plus about $0.15 for each fix)</button>
+          <button disabled={working} onClick={() => setFactsChanged(undefined)}>Not now</button></div>
+      </div>}
       {/* Resync's result sits right under its button (it used to appear far above, out of sight). */}
       <div ref={storeArea}>{notice && storeNotice && <p className="notice" role="status">{notice}</p>}{storeBox}</div>
     </section>

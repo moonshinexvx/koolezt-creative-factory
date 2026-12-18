@@ -174,4 +174,4 @@ export class InMemoryFactoryRepository implements FactoryRepository {
       .map((job) => clone(job));
   }
 }
-export { InMemoryAdResultsStore, InMemoryMarketingReviewStore, InMemoryScriptFixStore, PostgresAdResultsStore, PostgresMarketingReviewStore, PostgresScriptFixStore } from "./marketing-manager.js";
+export { InMemoryAdResultsStore, InMemoryFactCheckStore, InMemoryMarketingReviewStore, InMemoryScriptFixStore, PostgresAdResultsStore, PostgresFactCheckStore, PostgresMarketingReviewStore, PostgresScriptFixStore } from "./marketing-manager.js";

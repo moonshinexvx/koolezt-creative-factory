@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import { DomainError } from "@koolezt/domain";
-import type { AdResultsRepository, AdResultsSync, MarketingReview, MarketingReviewRepository, ScriptFix, ScriptFixRepository, VideoAdResult, VideoManagerNotes } from "@koolezt/domain";
+import type { AdResultsRepository, AdResultsSync, FactCheck, FactCheckRepository, MarketingReview, MarketingReviewRepository, ScriptFix, ScriptFixRepository, VideoAdResult, VideoManagerNotes } from "@koolezt/domain";
 
 // Rows come from pg untyped; each field is read and converted below.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -138,7 +138,7 @@ function mapFix(row: Row): ScriptFix {
   return {
     id: String(row.id), videoId: String(row.video_id), status: row.status, basedOn: iso(row.based_on), before: row.before,
     ...(row.after ? { after: row.after } : {}), ...(row.changes ? { changes: row.changes } : {}), ...(row.by_hand ? { byHand: row.by_hand } : {}),
-    ...(row.usage ? { usage: row.usage } : {}), ...(row.error ? { error: String(row.error) } : {}), ...(row.remake_when_ready ? { remakeWhenReady: true } : {}), ...(row.notes ? { notes: row.notes } : {}),
+    ...(row.usage ? { usage: row.usage } : {}), ...(row.error ? { error: String(row.error) } : {}), ...(row.remake_when_ready ? { remakeWhenReady: true } : {}), ...(row.notes ? { notes: row.notes } : {}), ...(row.reasons ? { reasons: row.reasons } : {}),
     requestedBy: String(row.requested_by), createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)
   };
 }
@@ -146,8 +146,8 @@ function mapFix(row: Row): ScriptFix {
 export class PostgresScriptFixStore implements ScriptFixRepository {
   constructor(private readonly pool: Pool) {}
   async create(fix: ScriptFix) {
-    const q = await this.pool.query(`INSERT INTO video_script_fixes(id,video_id,status,based_on,before,requested_by,created_at,updated_at) VALUES($1,$2,$3,$4,$5::jsonb,$6,$7,$7) RETURNING *`,
-      [fix.id, fix.videoId, fix.status, fix.basedOn, JSON.stringify(fix.before), fix.requestedBy, fix.createdAt]);
+    const q = await this.pool.query(`INSERT INTO video_script_fixes(id,video_id,status,based_on,before,requested_by,created_at,updated_at,reasons) VALUES($1,$2,$3,$4,$5::jsonb,$6,$7,$7,$8::jsonb) RETURNING *`,
+      [fix.id, fix.videoId, fix.status, fix.basedOn, JSON.stringify(fix.before), fix.requestedBy, fix.createdAt, json(fix.reasons)]);
     return mapFix(q.rows[0]);
   }
   async get(id: string) {
@@ -175,6 +175,62 @@ export class PostgresScriptFixStore implements ScriptFixRepository {
   }
   async waitingRemakes() {
     return (await this.pool.query("SELECT * FROM video_script_fixes WHERE remake_when_ready ORDER BY updated_at LIMIT 50")).rows.map(mapFix);
+  }
+}
+
+const FACT_CHECK_INTERRUPTED = "Stopped by a restart. Ask again.";
+const factCheckNotFound = () => new DomainError("FACT_CHECK_NOT_FOUND", "This fact check was not found.");
+function mapFactCheck(row: Row): FactCheck {
+  return {
+    id: String(row.id), productId: String(row.product_id), status: row.status, videoIds: (row.video_ids ?? []).map(String),
+    ...(row.result ? { result: row.result } : {}), ...(row.usage ? { usage: row.usage } : {}), ...(row.error ? { error: String(row.error) } : {}),
+    requestedBy: String(row.requested_by), createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)
+  };
+}
+
+export class PostgresFactCheckStore implements FactCheckRepository {
+  constructor(private readonly pool: Pool) {}
+  async create(check: FactCheck) {
+    const q = await this.pool.query(`INSERT INTO product_fact_checks(id,product_id,status,video_ids,requested_by,created_at,updated_at) VALUES($1,$2,$3,$4::jsonb,$5,$6,$6) RETURNING *`,
+      [check.id, check.productId, check.status, JSON.stringify(check.videoIds), check.requestedBy, check.createdAt]);
+    return mapFactCheck(q.rows[0]);
+  }
+  async save(check: FactCheck) {
+    const q = await this.pool.query(`UPDATE product_fact_checks SET status=$2,result=$3::jsonb,usage=$4::jsonb,error=$5,updated_at=$6 WHERE id=$1 RETURNING *`,
+      [check.id, check.status, json(check.result), json(check.usage), check.error?.slice(0, 1000) ?? null, check.updatedAt]);
+    if (!q.rows[0]) throw factCheckNotFound();
+    return mapFactCheck(q.rows[0]);
+  }
+  async claimNext(timestamp: string) {
+    const q = await this.pool.query(`UPDATE product_fact_checks SET status='RUNNING',updated_at=$1
+      WHERE id=(SELECT id FROM product_fact_checks WHERE status='PENDING' ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *`, [timestamp]);
+    return q.rows[0] ? mapFactCheck(q.rows[0]) : undefined;
+  }
+  async latestForProduct(productId: string) {
+    const row = (await this.pool.query("SELECT * FROM product_fact_checks WHERE product_id=$1 ORDER BY created_at DESC LIMIT 1", [productId])).rows[0];
+    return row ? mapFactCheck(row) : undefined;
+  }
+  async failInterrupted(timestamp: string) {
+    return (await this.pool.query("UPDATE product_fact_checks SET status='FAILED',error=$2,updated_at=$1 WHERE status='RUNNING'", [timestamp, FACT_CHECK_INTERRUPTED])).rowCount ?? 0;
+  }
+}
+
+export class InMemoryFactCheckStore implements FactCheckRepository {
+  readonly checks = new Map<string, FactCheck>();
+  async create(check: FactCheck) { this.checks.set(check.id, check); return check; }
+  async save(check: FactCheck) { if (!this.checks.has(check.id)) throw factCheckNotFound(); this.checks.set(check.id, check); return check; }
+  async claimNext(timestamp: string) {
+    const next = [...this.checks.values()].filter((c) => c.status === "PENDING").sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
+    if (!next) return undefined;
+    const running = { ...next, status: "RUNNING" as const, updatedAt: timestamp };
+    this.checks.set(next.id, running);
+    return running;
+  }
+  async latestForProduct(productId: string) { return [...this.checks.values()].filter((c) => c.productId === productId).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]; }
+  async failInterrupted(timestamp: string) {
+    let count = 0;
+    for (const c of this.checks.values()) if (c.status === "RUNNING") { this.checks.set(c.id, { ...c, status: "FAILED", error: FACT_CHECK_INTERRUPTED, updatedAt: timestamp }); count++; }
+    return count;
   }
 }
 

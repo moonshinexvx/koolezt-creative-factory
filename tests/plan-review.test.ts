@@ -2,8 +2,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { MarketingManagerService } from "@koolezt/application";
 import type { Product, VideoManagerNotes, WinnerVideo } from "@koolezt/domain";
-import { InMemoryMarketingReviewStore, InMemoryScriptFixStore, InMemoryWinnerVideoStore } from "@koolezt/infrastructure";
-import { briefReviewSchema, ClaudeMarketingManager, MANAGER_BRIEF_SYSTEM, MANAGER_PLAN_SYSTEM } from "@koolezt/providers";
+import { InMemoryFactCheckStore, InMemoryMarketingReviewStore, InMemoryScriptFixStore, InMemoryWinnerVideoStore } from "@koolezt/infrastructure";
+import { briefReviewSchema, ClaudeMarketingManager, MANAGER_BRIEF_SYSTEM, MANAGER_FACTS_SYSTEM, MANAGER_FIX_SYSTEM, MANAGER_PLAN_SYSTEM, MANAGER_VIDEO_SYSTEM, PRODUCT_TRUTH_RULE } from "@koolezt/providers";
 import { CREATIVE_BRIEF_INSTRUCTIONS, VIDEO_SCRIPT_INSTRUCTIONS } from "../packages/providers/src/creative-contract.js";
 
 // The Marketing Manager before videos are made: it reviews a set's brief and its written plans, and new briefs learn from past results.
@@ -41,6 +41,7 @@ async function setup() {
     choose: vi.fn(),
     reviewPlan: vi.fn(async () => ({ notes: notes("MAYBE", 6, { mustFix: ["Hook does not name the gift"] }), usage: usage(0.06) })),
     fixScript: vi.fn(async () => ({ after: after as never, changes: ["Hook names the gift"], byHand: [], usage: usage(0.12) })),
+    checkFacts: vi.fn(async () => ({ summary: "Two plans show two stakes", videos: [{ videoId: P1, problems: ["Scene 1 describes two stakes; the facts say one"] }, { videoId: P3, problems: ["Voiceover says two stakes"] }], usage: usage(0.15) })),
     reviewBrief: vi.fn(async () => ({ summary: "Keep Gift first", angles: [{ angleId: "a1", verdict: "KEEP" as const, reason: "Sold before", betterHook: "Her dog. Her names." }, { angleId: "a2", verdict: "DROP" as const, reason: "Spent without sales" }], missing: ["Birthday gift"], usage: usage(0.04) }))
   };
   const plans = {
@@ -55,11 +56,12 @@ async function setup() {
   }));
   const product = { id: PRODUCT, name: "Dog Mom Sign", claims: [{ kind: "FEATURE", text: "Laser-cut metal" }], assets: [{ id: "photo-1", kind: "IMAGE", label: "Front", storageKey: "k", mimeType: "image/jpeg" }] } as unknown as Product;
   let i = 0, tick = 0;
+  const factChecks = new InMemoryFactCheckStore();
   const service = new MarketingManagerService({
-    store, videos, products: { getProduct: async () => product }, agent: agent as never, frames: async () => [], results, fixes, plans,
+    store, videos, products: { getProduct: async () => product }, agent: agent as never, frames: async () => [], results, fixes, plans, factChecks,
     still: async () => new Uint8Array([0xff, 0xd8]), now: () => new Date(Date.parse("2026-12-18T10:30:00Z") + (tick++) * 1000), id: () => `dddddddd-0000-4000-8000-00000000000${++i}`
   });
-  return { service, videos, fixes, agent, plans, results };
+  return { service, videos, fixes, agent, plans, results, factChecks };
 }
 
 describe("Marketing Manager before videos are made", () => {
@@ -127,6 +129,58 @@ describe("Marketing Manager before videos are made", () => {
     await service.requestFix(P3, "owner");
     await service.runNextFix();
     expect(agent.reviewVideo).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks every plan and video against the facts and photos, and asks a fix from the reasons for each that no longer matches", async () => {
+    const { service, fixes, agent, factChecks } = await setup();
+    const check = await service.requestFactCheck(PRODUCT, "owner");
+    expect(check.videoIds).toHaveLength(5);
+    await expect(service.requestFactCheck(PRODUCT, "owner")).rejects.toMatchObject({ code: "FACT_CHECK_BUSY" });
+    expect(await service.runNextFactCheck()).toBe(true);
+    const input = (agent.checkFacts.mock.calls[0] as any[])[0];
+    expect(input.product).toMatchObject({ name: "Dog Mom Sign", facts: ["Laser-cut metal"] });
+    expect(input.photos).toHaveLength(1);
+    expect(input.videos.map((video: any) => video.made)).toContain(true);
+    const done = await factChecks.latestForProduct(PRODUCT);
+    expect(done).toMatchObject({ status: "READY", usage: { costUsd: 0.15 }, result: { summary: "Two plans show two stakes" } });
+    expect(done!.result!.videos.every((item) => item.fixId)).toBe(true);
+    // The fixes start from the reasons: no extra review is paid for, for a plan or a made video.
+    await service.runNextFix(); await service.runNextFix();
+    expect(agent.reviewPlan).not.toHaveBeenCalled();
+    expect(agent.reviewVideo).not.toHaveBeenCalled();
+    const [planFix] = await fixes.latestForVideos([P1]);
+    expect(planFix).toMatchObject({ status: "PROPOSED", reasons: ["Scene 1 describes two stakes; the facts say one"], notes: { mustFix: ["Scene 1 describes two stakes; the facts say one"] } });
+    const calls = agent.fixScript.mock.calls.map((call: any[]) => call[0].notes.mustFix[0]);
+    expect(calls).toEqual(["Scene 1 describes two stakes; the facts say one", "Voiceover says two stakes"]);
+    // A restart during a check fails it; it is never repeated.
+    await service.requestFactCheck(PRODUCT, "owner");
+    await factChecks.claimNext("2026-12-18T12:00:00Z");
+    expect(await service.failInterrupted()).toBe(1);
+    expect(await service.runNextFactCheck()).toBe(false);
+  });
+
+  it("asks Claude to check words and picture descriptions against the facts and photos, limited to the given videos", async () => {
+    const requests: any[] = [];
+    const reply = { summary: "One plan is wrong", videos: [{ videoId: P1, problems: ["Two stakes"] }, { videoId: P1, problems: ["dup"] }, { videoId: P2, problems: [] }] };
+    const client = { messages: { create: async (request: any) => { requests.push(request); return { content: [{ type: "text", text: JSON.stringify(reply) }], stop_reason: "end_turn", usage: { input_tokens: 9000, output_tokens: 300 } }; } } } as any;
+    const manager = new ClaudeMarketingManager({ apiKey: "k", model: "claude-opus-5-5" }, client);
+    const p = { ...plan("Plan one"), scenes: [{ ...scene("One", 7000), imagePrompt: "The sign on two slim stakes" }, scene("Two", 8000)] } as never;
+    const checked = await manager.checkFacts({ product: { name: "Sign", description: "One stake", facts: ["Includes one ground stake"] }, photos: [{ label: "Front", jpeg: new Uint8Array([0xff, 0xd8]) }], videos: [{ videoId: P1, plan: p, made: false }, { videoId: P2, plan: plan("Plan two") as never, made: true }] });
+    expect(checked.videos).toEqual([{ videoId: P1, problems: ["Two stakes"] }]);
+    expect(requests[0].system).toBe(MANAGER_FACTS_SYSTEM);
+    expect(requests[0].output_config.format.schema.properties.videos.items.properties.videoId.enum).toEqual([P1, P2]);
+    const content = requests[0].messages[0].content;
+    expect(content.filter((block: any) => block.type === "image")).toHaveLength(1);
+    const sent = JSON.parse(content[0].text);
+    expect(sent.videos[0].scenes[0].picture).toBe("The sign on two slim stakes");
+    expect(sent.videos[0].scenes[1].picture).toBe("a store product photo as it is");
+    expect(sent.product.facts).toEqual(["Includes one ground stake"]);
+  });
+
+  it("tells every review and fix that the facts and store photos are the truth about the product", () => {
+    for (const system of [MANAGER_VIDEO_SYSTEM, MANAGER_PLAN_SYSTEM, MANAGER_FIX_SYSTEM, MANAGER_FACTS_SYSTEM]) expect(system).toContain(PRODUCT_TRUTH_RULE);
+    expect(PRODUCT_TRUTH_RULE).toMatch(/how many stakes/);
+    expect(MANAGER_FIX_SYSTEM).toMatch(/even if the review did not mention it/);
   });
 
   it("reviews a brief in the worker and keeps the notes on the set; a failure or restart is recorded, not repeated", async () => {

@@ -1762,6 +1762,23 @@ export type MarketingReview = Readonly<{
   notes?: Readonly<Record<string, VideoManagerNotes>>; picks?: ManagerPicks; usage?: MarketingReviewUsage;
   error?: string; requestedBy: string; createdAt: string; updatedAt: string;
 }>;
+/** The Marketing Manager's check of a product's plans and videos against its facts and photos. */
+export type FactCheck = Readonly<{
+  id: string; productId: string; status: "PENDING" | "RUNNING" | "READY" | "FAILED"; videoIds: readonly string[];
+  result?: Readonly<{ summary: string; videos: readonly Readonly<{ videoId: string; problems: readonly string[]; fixId?: string; skipped?: string }>[] }>;
+  usage?: Readonly<{ model: string; inputTokens: number; outputTokens: number; costUsd: number }>; error?: string;
+  requestedBy: string; createdAt: string; updatedAt: string;
+}>;
+export interface FactCheckRepository {
+  create(check: FactCheck): Promise<FactCheck>;
+  save(check: FactCheck): Promise<FactCheck>;
+  /** The oldest waiting check, now RUNNING. */
+  claimNext(timestamp: string): Promise<FactCheck | undefined>;
+  latestForProduct(productId: string): Promise<FactCheck | undefined>;
+  /** Checks cut off by a restart become FAILED (never repeated: they are paid calls). */
+  failInterrupted(timestamp: string): Promise<number>;
+}
+
 export interface MarketingReviewRepository {
   create(review: MarketingReview): Promise<MarketingReview>;
   get(id: string): Promise<MarketingReview>;
@@ -1804,6 +1821,8 @@ export type ScriptFix = Readonly<{
   remakeWhenReady?: boolean;
   /** For a plan not made into a video yet: the Marketing Manager's review of the plan, written with this fix. */
   notes?: VideoManagerNotes;
+  /** Asked by a fact check: what no longer matches the product's facts or photos (fixed first). */
+  reasons?: readonly string[];
   requestedBy: string; createdAt: string; updatedAt: string;
 }>;
 export interface ScriptFixRepository {

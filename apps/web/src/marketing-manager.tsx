@@ -12,8 +12,10 @@ type Review = {
 type Picture = { kind: "PHOTO"; photoAssetId: string } | { kind: "AI_IMAGE"; prompt: string; assetId?: string; photoAssetId: string } | { kind: "CLIP"; assetId: string };
 type Scene = { caption: string; voiceLine?: string; durationMs: number; motion?: string; focusX?: number; focusY?: number; picture?: Picture };
 type Script = { hookText: string; voiceover: string; ctaText: string; hookPosition?: string; hookBand?: boolean; scenes: Scene[]; adCopy?: { primaryText: string; headline: string } };
-type Fix = { notes?: Notes; id: string; videoId: string; status: "PENDING" | "RUNNING" | "PROPOSED" | "APPLIED" | "DISCARDED" | "FAILED"; before: Script; after?: Script; changes?: string[]; byHand?: string[]; error?: string; usage?: { costUsd: number }; remakeWhenReady?: boolean; updatedAt: string };
+type Fix = { reasons?: string[]; notes?: Notes; id: string; videoId: string; status: "PENDING" | "RUNNING" | "PROPOSED" | "APPLIED" | "DISCARDED" | "FAILED"; before: Script; after?: Script; changes?: string[]; byHand?: string[]; error?: string; usage?: { costUsd: number }; remakeWhenReady?: boolean; updatedAt: string };
+type FactCheck = { id: string; status: "PENDING" | "RUNNING" | "READY" | "FAILED"; videoIds: string[]; result?: { summary: string; videos: { videoId: string; problems: string[]; fixId?: string; skipped?: string }[] }; usage?: { costUsd: number }; error?: string; createdAt: string };
 type State = {
+  factCheck?: FactCheck | null; factCheckCostUsd?: number;
   configured: { manager: boolean; results: boolean }; estimate: { videos: number; toReview: number; costUsd: number };
   reviews: Review[]; results: Record<string, Results>; titles?: Record<string, string>; statuses?: Record<string, string>; fixes?: Fix[]; sync?: { syncedAt: string; ok: boolean; error?: string; ads: number; videos: number };
 };
@@ -136,9 +138,15 @@ export function MarketingManager({ productId, productName, titles = {} }: Readon
   const [details, setDetails] = useState<boolean | undefined>();
   const load = useCallback(() => api(`/api/marketing?productId=${productId}`).then(setState).catch((reason) => setError(reason instanceof Error ? reason.message : "Could not load the Marketing Manager.")), [productId]);
   useEffect(() => { void load(); }, [load]);
+  // The product form asks a fact check after the facts change; show it here at once.
+  useEffect(() => {
+    const reload = (event: Event) => { if ((event as CustomEvent<string>).detail === productId) void load(); };
+    window.addEventListener("kcf:fact-check", reload);
+    return () => window.removeEventListener("kcf:fact-check", reload);
+  }, [productId, load]);
   const latest = state?.reviews[0];
   const busy = latest?.status === "PENDING" || latest?.status === "RUNNING";
-  const fixing = Boolean(state?.fixes?.some((fix) => fix.status === "PENDING" || fix.status === "RUNNING" || fix.remakeWhenReady));
+  const fixing = Boolean(state?.fixes?.some((fix) => fix.status === "PENDING" || fix.status === "RUNNING" || fix.remakeWhenReady)) || state?.factCheck?.status === "PENDING" || state?.factCheck?.status === "RUNNING";
   useEffect(() => {
     if (!busy && !fixing) return;
     const timer = window.setInterval(() => void load(), 6_000);
@@ -162,6 +170,7 @@ export function MarketingManager({ productId, productName, titles = {} }: Readon
     const remade = fix?.status === "APPLIED" && !fix.remakeWhenReady && status === "READY";
     const canAsk = state.configured.manager && (remade || n.mustFix.length > 0 || n.shouldFix.length > 0) && status !== "QUEUED" && status !== "RENDERING";
     const ask = <button className="compact" disabled={working} onClick={() => void run(() => api("/api/marketing/fixes", "POST", { videoId: id }), "Could not ask for a fix.")}>Fix this video (about $0.15)</button>;
+    if (fix?.reasons?.length && (fix.status === "PENDING" || fix.status === "RUNNING" || fix.status === "PROPOSED")) return <p className="muted small">A fix from the fact check is waiting: see "Check against the product facts" above.</p>;
     if (fix?.status === "PENDING" || fix?.status === "RUNNING") return <p className="notice small">Claude is looking at the video and rewriting its plan… about a minute{fix.notes ? "" : " or two"}.</p>;
     if (fix?.status === "PROPOSED") return <>{fix.notes && <div className="small"><b>New review of this video:</b> <span className={`mm-verdict ${fix.notes.verdict.toLowerCase()}`}>{fix.notes.verdict} · {fix.notes.score}/10</span> {fix.notes.summary}{fix.notes.mustFix.length > 0 && <div className="mm-must"><b>Must fix:</b> {fix.notes.mustFix.join(" · ")}</div>}</div>}<FixPanel key={fix.id} fix={fix} working={working}
       onApply={(after, remake) => void run(() => api(`/api/marketing/fixes/${fix.id}/apply`, "POST", { after, remake }), "Could not apply the fix.")}
@@ -188,6 +197,34 @@ export function MarketingManager({ productId, productName, titles = {} }: Readon
         : <span className="muted">Ad results are off: the server needs the Meta ads token and Publisher.</span>}
       {state.configured.results && <button className="compact" disabled={working} onClick={() => void run(() => api("/api/marketing/results/sync", "POST", {}), "Could not update the results.")}>Update results now</button>}
     </div>
+    {state.configured.manager && <div className="mm-facts">
+      <b>Check against the product facts</b>
+      <p className="muted small">After you change the description or facts, Claude reads every plan and video of this product (words and each scene's picture description), compares them with the facts and the store photos, and writes a fix for each one that no longer matches. You approve each fix.</p>
+      {(() => {
+        const check = state.factCheck, fixOfId = (fixId?: string) => state.fixes?.find((fix) => fix.id === fixId);
+        const asking = <button className="compact" disabled={working} onClick={() => void run(() => api("/api/marketing/fact-checks", "POST", { productId }), "Could not ask for the fact check.")}>Check plans and videos against the facts (about ${(state.factCheckCostUsd ?? 0.15).toFixed(2)}, plus about $0.15 for each fix)</button>;
+        if (!check) return asking;
+        if (check.status === "PENDING" || check.status === "RUNNING") return <p className="notice small">The Marketing Manager is checking {check.videoIds.length} plans and videos against the facts… about a minute. Fixes follow, one at a time.</p>;
+        if (check.status === "FAILED") return <><p className="error small">The last fact check failed: {check.error}</p>{asking}</>;
+        const found = check.result?.videos ?? [];
+        return <>
+          <p className="small"><b>Checked {new Date(check.createdAt).toLocaleString()}:</b> {check.result?.summary} {found.length === 0 && "Nothing to change."}</p>
+          {found.map((item) => { const fix = fixOfId(item.fixId), status = state.statuses?.[item.videoId]; return <div key={item.videoId} className="mm-plan-review">
+            <b>{title(item.videoId)}</b>{status && <span className="muted small"> · {status === "READY" ? "made" : status === "PLANNED" ? "plan" : status.toLowerCase()}</span>}
+            <div className="small mm-must"><b>Does not match:</b> {item.problems.join(" · ")}</div>
+            {item.skipped && <p className="muted small">No fix asked: {item.skipped}</p>}
+            {fix && (fix.status === "PENDING" || fix.status === "RUNNING") && <p className="notice small">Writing the fix…</p>}
+            {fix?.status === "PROPOSED" && fix.after && <FixPanel key={fix.id} fix={fix} working={working} planOnly={status !== "READY"}
+              onApply={(after, remake) => void run(() => api(`/api/marketing/fixes/${fix.id}/apply`, "POST", { after, remake }), "Could not apply the fix.")}
+              onDiscard={() => void run(() => api(`/api/marketing/fixes/${fix.id}/discard`, "POST", {}), "Could not discard the fix.")} />}
+            {fix?.status === "APPLIED" && <p className="mm-applied small">Fix approved {new Date(fix.updatedAt).toLocaleString()}{fix.remakeWhenReady ? " · making the new AI images, then the video" : ""}</p>}
+            {fix?.status === "DISCARDED" && <p className="muted small">Fix discarded.</p>}
+            {fix?.status === "FAILED" && <p className="error small">The fix failed: {fix.error}</p>}
+          </div>; })}
+          {asking}
+        </>;
+      })()}
+    </div>}
     {state.configured.manager ? <div className="make-controls mm-ask">
       <label>Videos to run first<select value={pickCount} onChange={(event) => setPickCount(Number(event.target.value))}>{[3, 4, 5, 6, 8, 10].map((n) => <option key={n} value={n}>{n}</option>)}</select></label>
       <button className="primary" disabled={working || busy || !estimate.videos} onClick={() => void run(() => api("/api/marketing/reviews", "POST", { productId, pickCount }), "Could not ask the Marketing Manager.")}>
@@ -252,7 +289,7 @@ export function PlanReviews({ batchId, titles, statuses, onChanged }: Readonly<{
     try { await action(); await load(); if (changed) onChanged(); } catch (reason) { setError(reason instanceof Error ? reason.message : failure); } finally { setWorking(false); }
   };
   if (!state?.configured) return error ? <p className="error small">{error}</p> : null;
-  const shown = state.fixes.filter((fix) => fix.status !== "DISCARDED" && (fix.notes || fix.status === "PENDING" || fix.status === "RUNNING" || fix.status === "FAILED"));
+  const shown = state.fixes.filter((fix) => !fix.reasons?.length && fix.status !== "DISCARDED" && (fix.notes || fix.status === "PENDING" || fix.status === "RUNNING" || fix.status === "FAILED"));
   const running = state.fixes.filter((fix) => fix.status === "PENDING" || fix.status === "RUNNING").length;
   return <div className="mm-plans">
     <b>Marketing Manager · review before making</b>

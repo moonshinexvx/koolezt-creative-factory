@@ -8,6 +8,7 @@ import { resolve } from "node:path";
 import {  productInput } from "@koolezt/contracts";
 import { DomainError, SERVER_RENDER_WORKER_ID, VIDEO_PLAN_STYLES } from "@koolezt/domain";
 import { createRuntime } from "./runtime.js";
+import { MANAGER_COST_FACT_CHECK } from "@koolezt/application";
 import { registerPlanRenderRoutes } from "./plan-render-routes.js";
 import { registerBreedRenderRoutes } from "./breed-render-routes.js";
 import type { BrowserIdentity } from "./browser-auth.js";
@@ -214,13 +215,13 @@ export function buildServer(runtime: Runtime = createRuntime()) {
     const productId = z.string().uuid().parse((request.query as { productId?: string }).productId);
     const [videos, all] = await Promise.all([runtime.marketingManager.readyVideos(productId), runtime.marketingManager.productVideos(productId)]);
     const ids = all.map((video) => video.id);
-    const [estimate, reviews, results, sync, fixes] = await Promise.all([
+    const [estimate, reviews, results, sync, fixes, factCheck] = await Promise.all([
       runtime.marketingManager.estimate(productId), runtime.marketingManager.list(productId),
-      runtime.adResults.byVideo(videos.map((video) => video.id)), runtime.adResults.lastSync(), runtime.marketingManager.fixesFor(ids)
+      runtime.adResults.byVideo(videos.map((video) => video.id)), runtime.adResults.lastSync(), runtime.marketingManager.fixesFor(ids), runtime.marketingManager.latestFactCheck(productId)
     ]);
     const titles = Object.fromEntries(all.map((video) => [video.id, video.plan.title]));
     const statuses = Object.fromEntries(all.map((video) => [video.id, video.status]));
-    return { configured: { manager: runtime.marketingManager.configured, results: runtime.adResults.configured }, estimate, reviews, results, titles, statuses, fixes, ...(sync ? { sync } : {}) };
+    return { configured: { manager: runtime.marketingManager.configured, results: runtime.adResults.configured }, estimate, reviews, results, titles, statuses, fixes, factCheck: factCheck ?? null, factCheckCostUsd: MANAGER_COST_FACT_CHECK, ...(sync ? { sync } : {}) };
   });
   app.post("/api/marketing/reviews", async (request) => {
     ownerOnly(request);
@@ -242,6 +243,13 @@ export function buildServer(runtime: Runtime = createRuntime()) {
     ownerOnly(request);
     const batchId = z.string().uuid().parse((request.params as { batchId: string }).batchId);
     return reply.code(202).send(await runtime.marketingManager.requestBriefReview(batchId, actor(request)));
+  });
+  // Checks every plan and video of a product against its facts and photos (paid; in the worker); each one that no longer
+  // matches gets a script fix for the owner to approve.
+  app.post("/api/marketing/fact-checks", async (request, reply) => {
+    ownerOnly(request);
+    const input = body(z.object({ productId: z.string().uuid() }), request.body);
+    return reply.code(202).send(await runtime.marketingManager.requestFactCheck(input.productId, actor(request)));
   });
   app.post("/api/marketing/fixes", async (request) => {
     ownerOnly(request);
