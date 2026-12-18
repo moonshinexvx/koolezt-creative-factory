@@ -50,6 +50,7 @@ const VIDEO_RULES = "The product stays completely still and unchanged: no morphi
 const styleLabel: Record<string, string> = { PHOTO_MOTION: "Photo motion", STOP_MOTION: "Stop motion" };
 const formatLabel: Record<string, string> = { CUSTOMER_REVIEW: "Customer review", BEFORE_AFTER: "Before / after", THREE_REASONS: "3 reasons", GIFT_REACTION: "Gift reaction", PET_POV_STORY: "Pet's story", DETAIL_CLOSEUPS: "Detail close-ups", PROBLEM_SOLUTION: "Problem → solution", COMPARISON: "Comparison", DAY_IN_THE_LIFE: "Day in the life", BOLD_STATEMENT: "Bold statement" };
 const hookLabel: Record<string, string> = { QUESTION: "Question", POV: "POV", STOP_SCROLLING: "Stop scrolling", BEFORE_AFTER: "Before / after", BOLD_CLAIM: "Bold claim", CURIOSITY: "Curiosity", EMOTIONAL: "Emotional", SOCIAL_PROOF: "Social proof" };
+const hookPositionLabel: Record<string, string> = { TOP: "Top", MIDDLE: "Middle", BOTTOM: "Bottom" };
 const captionLabel: Record<string, string> = { CLASSIC: "Classic box", BOLD_POP: "Big words pop in", REVIEW: "Review bubble", TITLE_CARD: "Orange title band" };
 const musicLabel: Record<string, string> = { NONE: "No music", UPBEAT: "Upbeat", WARM: "Warm", EMOTIONAL: "Emotional", CALM: "Calm" };
 const transitionLabel: Record<string, string> = { CUT: "Hard cut", FADE: "Fade", WHIP: "Whip", ZOOM: "Zoom punch", FLASH: "Flash", SLIDE_UP: "Slide up", SMOOTH: "Smooth wipe", CIRCLE: "Circle open", BLUR: "Blur", DIP_BLACK: "Dip to black" };
@@ -226,6 +227,10 @@ function PlanEditor({ video, photos, targetMs, onSaved, onCancel }: Readonly<{ v
     </div>
     <label>Title<input value={draft.title} maxLength={120} onChange={(event) => set("title", event.target.value)} /></label>
     <label>Hook (first 3s, on screen)<input value={draft.hookText} maxLength={60} onChange={(event) => set("hookText", event.target.value)} /></label>
+    <div className="scene-row">
+      <label>Hook position<select value={draft.hookPosition ?? "TOP"} onChange={(event) => set("hookPosition", event.target.value === "TOP" ? undefined : event.target.value)}>{options(hookPositionLabel)}</select></label>
+      <label className="check"><input type="checkbox" checked={draft.hookBand === true} onChange={(event) => set("hookBand", event.target.checked || undefined)} /> Dark band behind the hook</label>
+    </div>
     <label>Voiceover<textarea rows={4} value={draft.voiceover} maxLength={900} onChange={(event) => set("voiceover", event.target.value)} />
       <VoiceLength text={draft.voiceover} targetMs={targetMs} /></label>
     <label>Call to action (last scene)<input value={draft.ctaText} maxLength={40} onChange={(event) => set("ctaText", event.target.value)} /></label>

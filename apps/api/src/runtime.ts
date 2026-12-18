@@ -269,7 +269,19 @@ export function createRuntime(env = process.env) {
     plans: {
       editPlan: (videoId, plan) => winnerVideos.editPlan(videoId, plan),
       saveAdCopy: (videoId, adCopy) => winnerVideos.saveAdCopy(videoId, adCopy),
-      makeVideo: (batchId, videoId) => winnerVideos.makeVideos(batchId, [videoId])
+      makeVideo: (batchId, videoId) => winnerVideos.makeVideos(batchId, [videoId]),
+      requestSceneImages: (videoId, indexes) => winnerVideos.requestSceneImages(videoId, indexes)
+    },
+    // A JPEG still (at most 540 px wide) of a stored photo, AI image or clip, for Claude to look at.
+    still: async (assetId: string, known?: { storageKey: string; mimeType: string }) => {
+      // Product photos are not always catalogued media, so their stored file is passed in.
+      const asset = known ?? await storage.getAsset(assetId);
+      const root = await mkdtemp(join(tmpdir(), "koolezt-still-"));
+      try {
+        const path = join(root, `in.${asset.mimeType.split("/")[1]?.replace(/[^a-z0-9]/g, "") || "bin"}`);
+        await writeFile(path, await storage.read(asset.storageKey));
+        return await videoFrame(ffmpegPath, path, 0);
+      } finally { await rm(root, { recursive: true, force: true }); }
     }
   });
   return {

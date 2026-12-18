@@ -365,6 +365,9 @@ export type VideoFormat = (typeof VIDEO_FORMATS)[number];
 export const HOOK_TYPES = ["QUESTION", "POV", "STOP_SCROLLING", "BEFORE_AFTER", "BOLD_CLAIM", "CURIOSITY", "EMOTIONAL", "SOCIAL_PROOF"] as const;
 export type HookType = (typeof HOOK_TYPES)[number];
 /** CLASSIC: caption in a dark box. BOLD_POP: big words popping in two at a time. REVIEW: dark text in a white bubble, like a phone review. TITLE_CARD: white text on a brand-orange band. */
+/** Where the opening hook text sits: TOP (default, 10% down), MIDDLE or BOTTOM; a band puts a dark box behind it so the picture under it stays readable around it. */
+export const HOOK_POSITIONS = ["TOP", "MIDDLE", "BOTTOM"] as const;
+export type HookPosition = (typeof HOOK_POSITIONS)[number];
 export const VIDEO_CAPTION_STYLES = ["CLASSIC", "BOLD_POP", "REVIEW", "TITLE_CARD"] as const;
 export type VideoCaptionStyle = (typeof VIDEO_CAPTION_STYLES)[number];
 /** How a scene starts: CUT (hard cut), FADE, WHIP (fast slide), ZOOM (punch-in), FLASH (quick white flash), SLIDE_UP, SMOOTH (soft wipe), CIRCLE (circle opens), BLUR or DIP_BLACK (fade through black, for emotional pauses). */
@@ -414,6 +417,7 @@ export interface SceneImageProvider {
 export type VideoPlan = Readonly<{
   title: string; keepsFromWinner: string; changes: string; hookText: string; voiceover: string; scenes: readonly VideoPlanScene[]; ctaText: string; style?: VideoPlanStyle;
   format?: VideoFormat; angle?: string; hookType?: HookType; captionStyle?: VideoCaptionStyle; musicMood?: MusicMood; voice?: string; voiceStyle?: string;
+  hookPosition?: HookPosition; hookBand?: boolean;
   /** The critic's checklist after reviewing (and possibly rewriting) the script. No score: a self-graded number was not meaningful. */
   review?: VideoPlanReview;
   adCopy?: MetaAdCopy;
@@ -453,6 +457,8 @@ export type PlanRenderRecipe = Readonly<{
   version: 1; title: string; scenes: readonly PlanRenderRecipeScene[];
   voice: Readonly<{ file: PlanRenderFile; durationMs: number }>; music?: Readonly<{ file: PlanRenderFile }>;
   hookText: string; ctaText: string; targetDurationMs: number; style: VideoPlanStyle; captionStyle?: VideoCaptionStyle;
+  /** Optional: a worker that does not know them draws the hook at the top without a band. */
+  hookPosition?: HookPosition; hookBand?: boolean;
 }>;
 /** Every distinct file a recipe uses (scenes, voice, music), each once. */
 export function planRenderFiles(recipe: PlanRenderRecipe): readonly PlanRenderFile[] {
@@ -463,6 +469,7 @@ export function planRenderFiles(recipe: PlanRenderRecipe): readonly PlanRenderFi
 export type RecipeRenderInput = Readonly<{
   scenes: readonly Readonly<{ photoPath: string; photoWidth: number; photoHeight: number; motion: VideoPlanMotion; caption: string; durationMs: number; fullFrame?: boolean; transition?: VideoTransition; clip?: Readonly<{ startMs: number }>; focusX?: number; focusY?: number; punch?: boolean }>[];
   hookText: string; ctaText: string; voicePath: string; voiceDurationMs: number; targetDurationMs: number; style?: VideoPlanStyle; captionStyle?: VideoCaptionStyle; musicPath?: string;
+  hookPosition?: HookPosition; hookBand?: boolean;
 }>;
 /** Turns a stored render recipe into renderer input, given where each of its files (by sha256) was saved on this machine. */
 export function recipeToRenderInput(recipe: PlanRenderRecipe, paths: Readonly<Record<string, string>>): RecipeRenderInput {
@@ -475,7 +482,8 @@ export function recipeToRenderInput(recipe: PlanRenderRecipe, paths: Readonly<Re
       ...(scene.focusX !== undefined && scene.focusY !== undefined ? { focusX: scene.focusX, focusY: scene.focusY } : {}), ...(scene.punch ? { punch: true } : {})
     })),
     hookText: recipe.hookText, ctaText: recipe.ctaText, voicePath: path(recipe.voice.file), voiceDurationMs: recipe.voice.durationMs, targetDurationMs: recipe.targetDurationMs, style: recipe.style,
-    ...(recipe.captionStyle ? { captionStyle: recipe.captionStyle } : {}), ...(recipe.music ? { musicPath: path(recipe.music.file) } : {})
+    ...(recipe.captionStyle ? { captionStyle: recipe.captionStyle } : {}), ...(recipe.music ? { musicPath: path(recipe.music.file) } : {}),
+    ...(recipe.hookPosition ? { hookPosition: recipe.hookPosition } : {}), ...(recipe.hookBand ? { hookBand: true } : {})
   };
 }
 
@@ -1743,10 +1751,16 @@ export interface MarketingReviewRepository {
   saveNotes(videoId: string, outputAssetId: string, notes: VideoManagerNotes, model: string, timestamp: string): Promise<void>;
 }
 
-/** The script text a Marketing Manager fix may change: what the render speaks and shows, and the ad text. Photos, images and clips stay. */
+/** What a scene shows: a product photo, an AI scene image (assetId absent = a new one to make from prompt), or an uploaded clip. */
+export type ScenePicture = Readonly<{ kind: "PHOTO"; photoAssetId: string } | { kind: "AI_IMAGE"; prompt: string; assetId?: string; photoAssetId: string } | { kind: "CLIP"; assetId: string }>;
+export type ScriptScene = Readonly<{
+  caption: string; voiceLine?: string; durationMs: number;
+  motion?: VideoPlanMotion; focusX?: number; focusY?: number; picture?: ScenePicture;
+}>;
+/** The parts of a plan a Marketing Manager fix may change: what the render speaks and shows, the pictures, motion and hook look, and the ad text. */
 export type ScriptText = Readonly<{
-  hookText: string; voiceover: string; ctaText: string;
-  scenes: readonly Readonly<{ caption: string; voiceLine?: string; durationMs: number }>[];
+  hookText: string; voiceover: string; ctaText: string; hookPosition?: HookPosition; hookBand?: boolean;
+  scenes: readonly ScriptScene[];
   adCopy?: Readonly<{ primaryText: string; headline: string }>;
 }>;
 /** PENDING -> RUNNING -> PROPOSED (owner approves or discards) -> APPLIED / DISCARDED; FAILED when Claude could not write it. */
@@ -1761,6 +1775,8 @@ export type ScriptFix = Readonly<{
   /** Problems a script change cannot solve (for example a photo that hides the product), to fix by hand. */
   byHand?: readonly string[];
   usage?: Readonly<{ model: string; inputTokens: number; outputTokens: number; costUsd: number }>; error?: string;
+  /** Approved with "remake" while new AI images are being made: the worker remakes the video once they are ready. */
+  remakeWhenReady?: boolean;
   requestedBy: string; createdAt: string; updatedAt: string;
 }>;
 export interface ScriptFixRepository {
@@ -1771,4 +1787,6 @@ export interface ScriptFixRepository {
   failInterrupted(timestamp: string): Promise<number>;
   /** The newest fix of each video. */
   latestForVideos(videoIds: readonly string[]): Promise<readonly ScriptFix[]>;
+  /** Approved fixes waiting for their new AI images before the remake. */
+  waitingRemakes(): Promise<readonly ScriptFix[]>;
 }

@@ -9,8 +9,10 @@ type Review = {
   notes?: Record<string, Notes>; usage?: { costUsd: number; videosReviewed: number; videosReused: number };
   picks?: { summary: string; runFirst: { videoId: string; reason: string }[]; adSets: { name: string; idea: string; videoIds: string[] }[]; pause: { videoId: string; reason: string }[]; skip: { videoId: string; reason: string }[] };
 };
-type Script = { hookText: string; voiceover: string; ctaText: string; scenes: { caption: string; voiceLine?: string; durationMs: number }[]; adCopy?: { primaryText: string; headline: string } };
-type Fix = { id: string; videoId: string; status: "PENDING" | "RUNNING" | "PROPOSED" | "APPLIED" | "DISCARDED" | "FAILED"; before: Script; after?: Script; changes?: string[]; byHand?: string[]; error?: string; usage?: { costUsd: number }; updatedAt: string };
+type Picture = { kind: "PHOTO"; photoAssetId: string } | { kind: "AI_IMAGE"; prompt: string; assetId?: string; photoAssetId: string } | { kind: "CLIP"; assetId: string };
+type Scene = { caption: string; voiceLine?: string; durationMs: number; motion?: string; focusX?: number; focusY?: number; picture?: Picture };
+type Script = { hookText: string; voiceover: string; ctaText: string; hookPosition?: string; hookBand?: boolean; scenes: Scene[]; adCopy?: { primaryText: string; headline: string } };
+type Fix = { id: string; videoId: string; status: "PENDING" | "RUNNING" | "PROPOSED" | "APPLIED" | "DISCARDED" | "FAILED"; before: Script; after?: Script; changes?: string[]; byHand?: string[]; error?: string; usage?: { costUsd: number }; remakeWhenReady?: boolean; updatedAt: string };
 type State = {
   configured: { manager: boolean; results: boolean }; estimate: { videos: number; toReview: number; costUsd: number };
   reviews: Review[]; results: Record<string, Results>; titles?: Record<string, string>; statuses?: Record<string, string>; fixes?: Fix[]; sync?: { syncedAt: string; ok: boolean; error?: string; ads: number; videos: number };
@@ -32,6 +34,19 @@ function ResultsLine({ results }: Readonly<{ results?: Results }>) {
 }
 
 const seconds = (ms: number) => `${Math.round(ms / 100) / 10}s`;
+const MOTION: Record<string, string> = { ZOOM_IN: "slow zoom in", ZOOM_OUT: "slow zoom out", PAN_LEFT: "pan left", PAN_RIGHT: "pan right", PAN_UP: "pan up", PAN_DOWN: "pan down", DRIFT: "slow drift" };
+const HOOK_AT: Record<string, string> = { TOP: "Top", MIDDLE: "Middle", BOTTOM: "Bottom" };
+const samePicture = (a?: Picture, b?: Picture) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const point = (scene?: Scene) => `${Math.round((scene?.focusX ?? 0.5) * 100)}% across, ${Math.round((scene?.focusY ?? 0.5) * 100)}% down`;
+
+/** A scene's picture: a thumbnail of what it shows, or the description of a new AI image still to be made. */
+function PictureView({ picture }: Readonly<{ picture?: Picture }>) {
+  if (!picture) return <span className="muted">(unknown)</span>;
+  if (picture.kind === "CLIP") return <div className="mm-pic"><video src={`/api/assets/${picture.assetId}`} muted playsInline preload="metadata" /><span className="small">Uploaded clip</span></div>;
+  if (picture.kind === "PHOTO") return <div className="mm-pic"><img src={`/api/assets/${picture.photoAssetId}`} alt="Product photo" /><span className="small">Product photo</span></div>;
+  if (picture.assetId) return <div className="mm-pic"><img src={`/api/assets/${picture.assetId}`} alt="AI scene image" /><span className="small">AI scene image</span></div>;
+  return <div className="mm-pic new"><img src={`/api/assets/${picture.photoAssetId}`} alt="Made from this product photo" /><span className="small"><b>New AI image</b> (paid, made after you approve) from this photo</span></div>;
+}
 
 /** One line of the before/after: the old text, and the new text the owner can still change. */
 function Row({ label, before, after, onChange, max, long, changed }: Readonly<{ label: string; before: string; after: string; onChange: (value: string) => void; max: number; long?: boolean; changed: boolean }>) {
@@ -54,18 +69,42 @@ function FixPanel({ fix, working, onApply, onDiscard }: Readonly<{ fix: Fix; wor
   const setScene = (index: number, patch: Partial<Script["scenes"][number]>) => setDraft((current) => ({ ...current, scenes: current.scenes.map((scene, i) => i === index ? { ...scene, ...patch } : scene) }));
   const total = (script: Script) => script.scenes.reduce((sum, scene) => sum + scene.durationMs, 0);
   const ad = draft.adCopy, oldAd = before.adCopy;
+  const newImages = draft.scenes.filter((scene) => scene.picture?.kind === "AI_IMAGE" && !scene.picture.assetId).length;
   return <div className="mm-fix">
-    <b>Suggested script changes</b>
+    <b>Suggested changes</b>
     {fix.changes && fix.changes.length > 0 && <ul className="small">{fix.changes.map((change) => <li key={change}>{change}</li>)}</ul>}
-    {fix.byHand && fix.byHand.length > 0 && <div className="small mm-must"><b>Fix by hand (the script can't):</b> {fix.byHand.join(" · ")}</div>}
+    {fix.byHand && fix.byHand.length > 0 && <div className="small mm-must"><b>Still to fix by hand:</b> {fix.byHand.join(" · ")}</div>}
     <div className="mm-fix-grid">
       <div className="mm-fix-row head"><div /><div>Now</div><div>Suggested (you can edit)</div></div>
       {show(before.hookText, draft.hookText) && <Row label="On-screen hook" before={before.hookText} after={draft.hookText} max={60} changed={before.hookText !== draft.hookText} onChange={(hookText) => set({ hookText })} />}
+      {show(before.hookPosition ?? "TOP", draft.hookPosition ?? "TOP") || show(String(before.hookBand === true), String(draft.hookBand === true))
+        ? <div className={`mm-fix-row${(before.hookPosition ?? "TOP") !== (draft.hookPosition ?? "TOP") || (before.hookBand === true) !== (draft.hookBand === true) ? " changed" : ""}`}>
+          <div className="mm-fix-label">Hook look</div>
+          <div className="mm-fix-before">{HOOK_AT[before.hookPosition ?? "TOP"]}{before.hookBand ? ", dark band" : ", outlined text"}</div>
+          <div className="mm-fix-after"><select value={draft.hookPosition ?? "TOP"} onChange={(event) => set({ hookPosition: event.target.value === "TOP" ? undefined : event.target.value })}>{Object.entries(HOOK_AT).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+            <label className="check"><input type="checkbox" checked={draft.hookBand === true} onChange={(event) => set({ hookBand: event.target.checked || undefined })} /> Dark band</label></div>
+        </div> : null}
       {show(before.voiceover, draft.voiceover) && <Row label="Voiceover" before={before.voiceover} after={draft.voiceover} max={900} long changed={before.voiceover !== draft.voiceover} onChange={(voiceover) => set({ voiceover })} />}
       {show(before.ctaText, draft.ctaText) && <Row label="Call to action" before={before.ctaText} after={draft.ctaText} max={40} changed={before.ctaText !== draft.ctaText} onChange={(ctaText) => set({ ctaText })} />}
       {draft.scenes.map((scene, index) => { const old = before.scenes[index]; return <div key={index} className="mm-fix-scene">
         {show(old?.caption, scene.caption) && <Row label={`Scene ${index + 1} caption`} before={old?.caption ?? ""} after={scene.caption} max={80} changed={old?.caption !== scene.caption} onChange={(caption) => setScene(index, { caption })} />}
         {show(old?.voiceLine, scene.voiceLine) && <Row label={`Scene ${index + 1} spoken line`} before={old?.voiceLine ?? ""} after={scene.voiceLine ?? ""} max={300} long changed={(old?.voiceLine ?? "") !== (scene.voiceLine ?? "")} onChange={(voiceLine) => setScene(index, { voiceLine })} />}
+        {(everything || !samePicture(old?.picture, scene.picture)) && <div className={`mm-fix-row${!samePicture(old?.picture, scene.picture) ? " changed" : ""}`}>
+          <div className="mm-fix-label">Scene {index + 1} picture</div>
+          <div className="mm-fix-before"><PictureView picture={old?.picture} /></div>
+          <div className="mm-fix-after"><PictureView picture={scene.picture} />
+            {scene.picture?.kind === "AI_IMAGE" && !scene.picture.assetId && <textarea value={scene.picture.prompt} maxLength={1500} rows={3} onChange={(event) => setScene(index, { picture: { ...(scene.picture as Extract<Picture, { kind: "AI_IMAGE" }>), prompt: event.target.value } })} />}
+            {!samePicture(old?.picture, scene.picture) && <button className="link" onClick={() => setScene(index, old?.picture ? { picture: old.picture } : {})}>Keep the current picture</button>}
+          </div>
+        </div>}
+        {show(old?.motion, scene.motion) && <div className={`mm-fix-row${old?.motion !== scene.motion ? " changed" : ""}`}>
+          <div className="mm-fix-label">Scene {index + 1} motion</div><div className="mm-fix-before">{MOTION[old?.motion ?? ""] ?? old?.motion}</div>
+          <div className="mm-fix-after"><select value={scene.motion ?? old?.motion ?? "ZOOM_IN"} onChange={(event) => setScene(index, { motion: event.target.value })}>{Object.entries(MOTION).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div>
+        </div>}
+        {show(point(old), point(scene)) && <div className={`mm-fix-row${point(old) !== point(scene) ? " changed" : ""}`}>
+          <div className="mm-fix-label">Scene {index + 1} zoom point</div><div className="mm-fix-before">{point(old)}</div>
+          <div className="mm-fix-after">{point(scene)} {point(old) !== point(scene) && <button className="link" onClick={() => setScene(index, { focusX: old?.focusX, focusY: old?.focusY })}>Keep the current point</button>}</div>
+        </div>}
         {show(old?.durationMs, scene.durationMs) && <div className={`mm-fix-row${old?.durationMs !== scene.durationMs ? " changed" : ""}`}>
           <div className="mm-fix-label">Scene {index + 1} length</div><div className="mm-fix-before">{old ? seconds(old.durationMs) : ""}</div>
           <div className="mm-fix-after"><input type="number" min={1} max={15} step={0.1} value={scene.durationMs / 1000} onChange={(event) => setScene(index, { durationMs: Math.round(Number(event.target.value) * 1000) })} /> seconds</div>
@@ -80,6 +119,7 @@ function FixPanel({ fix, working, onApply, onDiscard }: Readonly<{ fix: Fix; wor
       <button disabled={working} onClick={() => onApply(draft, false)}>Approve only (edit more first)</button>
       <button className="danger" disabled={working} onClick={onDiscard}>Discard</button>
     </div>
+    {newImages > 0 && <p className="notice small">Approving makes {newImages} new AI image{newImages === 1 ? "" : "s"} first (paid, about a minute). With "Approve and remake", the video is remade on its own once they are ready.</p>}
     <p className="muted small">Remaking records a new voiceover and makes a new video file; photos, AI images and clips stay. Ads already running keep the old video: send the new one to Publisher for a new ad. Ask the Marketing Manager again afterwards to review the new video.</p>
   </div>;
 }
@@ -98,7 +138,7 @@ export function MarketingManager({ productId, productName, titles = {} }: Readon
   useEffect(() => { void load(); }, [load]);
   const latest = state?.reviews[0];
   const busy = latest?.status === "PENDING" || latest?.status === "RUNNING";
-  const fixing = Boolean(state?.fixes?.some((fix) => fix.status === "PENDING" || fix.status === "RUNNING"));
+  const fixing = Boolean(state?.fixes?.some((fix) => fix.status === "PENDING" || fix.status === "RUNNING" || fix.remakeWhenReady));
   useEffect(() => {
     if (!busy && !fixing) return;
     const timer = window.setInterval(() => void load(), 6_000);
@@ -119,13 +159,15 @@ export function MarketingManager({ productId, productName, titles = {} }: Readon
   const fixBox = (id: string, n: Notes) => {
     const fix = fixOf(id), status = state.statuses?.[id];
     const canAsk = state.configured.manager && (n.mustFix.length > 0 || n.shouldFix.length > 0) && status !== "QUEUED" && status !== "RENDERING";
-    const ask = <button className="compact" disabled={working} onClick={() => void run(() => api("/api/marketing/fixes", "POST", { videoId: id }), "Could not ask for a fix.")}>Fix the script (about $0.08)</button>;
-    if (fix?.status === "PENDING" || fix?.status === "RUNNING") return <p className="notice small">Claude is rewriting this script… about a minute.</p>;
+    const ask = <button className="compact" disabled={working} onClick={() => void run(() => api("/api/marketing/fixes", "POST", { videoId: id }), "Could not ask for a fix.")}>Fix this video (about $0.15)</button>;
+    if (fix?.status === "PENDING" || fix?.status === "RUNNING") return <p className="notice small">Claude is looking at the pictures and rewriting this video's plan… about a minute.</p>;
     if (fix?.status === "PROPOSED") return <FixPanel key={fix.id} fix={fix} working={working}
       onApply={(after, remake) => void run(() => api(`/api/marketing/fixes/${fix.id}/apply`, "POST", { after, remake }), "Could not apply the fix.")}
       onDiscard={() => void run(() => api(`/api/marketing/fixes/${fix.id}/discard`, "POST", {}), "Could not discard the fix.")} />;
     return <div className="small">
-      {fix?.status === "APPLIED" && <span className="mm-applied">Script fix approved {new Date(fix.updatedAt).toLocaleString()}{status && STATUS[status] ? ` · ${STATUS[status]}` : status === "READY" ? " · remade" : ""}. </span>}
+      {fix?.status === "APPLIED" && fix.remakeWhenReady && <span className="notice">Approved; making the new AI images, then the video is remade. </span>}
+      {fix?.status === "APPLIED" && fix.error && <span className="error">{fix.error} </span>}
+      {fix?.status === "APPLIED" && !fix.remakeWhenReady && <span className="mm-applied">Script fix approved {new Date(fix.updatedAt).toLocaleString()}{status && STATUS[status] ? ` · ${STATUS[status]}` : status === "READY" ? " · remade" : ""}. </span>}
       {fix?.status === "FAILED" && <span className="error">The script fix failed: {fix.error} </span>}
       {canAsk && fix?.status !== "APPLIED" && ask}
     </div>;
@@ -169,7 +211,7 @@ export function MarketingManager({ productId, productName, titles = {} }: Readon
     </div>}
 
     {latest && Object.keys(notes).length > 0 && <>
-      <button className="compact" onClick={() => setDetails(!open)}>{open ? "Hide the notes on each video" : "Show the notes on each video (and fix their scripts)"}</button>
+      <button className="compact" onClick={() => setDetails(!open)}>{open ? "Hide the notes on each video" : "Show the notes on each video (and fix them)"}</button>
       {open && <div className="mm-notes">{latest.videoIds.filter((id) => notes[id]).map((id) => { const n = notes[id]!; return <div key={id} className="mm-note">
         <div><b>{title(id)}</b> {verdict(id)} <span className="muted">· {n.angle}</span></div>
         <div>{n.summary}</div>

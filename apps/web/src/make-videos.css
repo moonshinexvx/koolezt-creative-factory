@@ -161,3 +161,7 @@
 .mm-applied { color: #1d6b34; }
 button.link { background: none; border: 0; padding: 0; color: #3b6fd8; cursor: pointer; text-decoration: underline; font: inherit; }
 @media (max-width: 700px) { .mm-fix-row { grid-template-columns: 1fr; } }
+.mm-pic { display: grid; gap: 2px; justify-items: start; }
+.mm-pic img, .mm-pic video { width: 96px; height: 170px; object-fit: cover; border-radius: 4px; background: #eee; }
+.mm-pic.new img { opacity: .55; outline: 2px dashed #3b6fd8; }
+.mm-fix-after .check { display: inline-flex; gap: 4px; align-items: center; margin-left: 8px; }

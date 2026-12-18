@@ -162,7 +162,11 @@ let fixRunning = false;
 const runFixes = async () => {
   if (fixRunning || stopping) return;
   fixRunning = true;
-  try { while (!stopping && await runtime.marketingManager.runNextFix()) { /* one fix at a time */ } }
+  try {
+    while (!stopping && await runtime.marketingManager.runNextFix()) { /* one fix at a time */ }
+    // Approved fixes that made new AI images: remake the video once the images are ready.
+    if (!stopping) { const started = await runtime.marketingManager.remakeWhenImagesReady(); if (started) console.info("remakes started after new scene images", { started }); }
+  }
   catch (error) { console.error("script fix failed", { errorName: error instanceof Error ? error.name : "UnknownError" }); }
   finally { fixRunning = false; }
 };

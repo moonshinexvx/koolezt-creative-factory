@@ -50,7 +50,7 @@ export type PlanRenderScene = Readonly<{ photoPath: string; photoWidth: number; 
   /** Where ZOOM_IN/ZOOM_OUT aim, as fractions of the image (0.5, 0.5 = the middle). */
   focusX?: number; focusY?: number; punch?: boolean }>;
 export type PlanRenderInput = Readonly<{ scenes: readonly PlanRenderScene[]; hookText: string; ctaText: string; voicePath: string; voiceDurationMs: number; targetDurationMs: number; style?: VideoPlanStyle;
-  captionStyle?: VideoCaptionStyle; musicPath?: string }>;
+  captionStyle?: VideoCaptionStyle; musicPath?: string; hookPosition?: "TOP" | "MIDDLE" | "BOTTOM"; hookBand?: boolean }>;
 
 /** Greedy word wrap; words longer than a line are kept whole rather than split mid-word. */
 export function wrapText(text: string, maxChars: number, maxLines: number): string[] {
@@ -325,7 +325,10 @@ export class PlanVideoRenderer {
         }
       };
       const hookEnd = Math.min(sceneMs[0]!, 3_200);
-      if (input.hookText.trim()) await addText("hook", input.hookText, 18, 3, { fontSize: 78, border: 7, startMs: 150, endMs: hookEnd, y: Math.round(PLAN_VIDEO_HEIGHT * 0.1), lineHeight: 96 });
+      // The hook sits at the top unless the plan moves it; a band puts a dark box behind it instead of an outline.
+      const hookY = Math.round(PLAN_VIDEO_HEIGHT * (input.hookPosition === "MIDDLE" ? 0.42 : input.hookPosition === "BOTTOM" ? 0.64 : 0.1));
+      const hookLook = input.hookBand ? { box: "black@0.68" } : { border: 7 };
+      if (input.hookText.trim()) await addText("hook", input.hookText, 18, 3, { fontSize: 78, ...hookLook, startMs: 150, endMs: hookEnd, y: hookY, lineHeight: 96 });
       let start = 0;
       for (const [index, scene] of input.scenes.entries()) {
         const end = start + sceneMs[index]!;

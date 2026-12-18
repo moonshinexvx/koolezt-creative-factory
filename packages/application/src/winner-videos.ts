@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { loadavg, tmpdir } from "node:os";
 import { extname, join } from "node:path";
-import { DomainError, HOOK_TYPES, planRenderFiles, recipeToRenderInput, SERVER_RENDER_WORKER_ID, META_CTA_BUTTONS, MUSIC_MOODS, REVIEW_CHECKS, sceneImagePrompt, VIDEO_CAPTION_STYLES, VIDEO_FORMATS, VIDEO_PLAN_MOTIONS, VIDEO_PLAN_STYLES, VIDEO_TRANSITIONS, VOICE_NAMES } from "@koolezt/domain";
+import { DomainError, HOOK_TYPES, planRenderFiles, recipeToRenderInput, SERVER_RENDER_WORKER_ID, META_CTA_BUTTONS, MUSIC_MOODS, REVIEW_CHECKS, sceneImagePrompt, HOOK_POSITIONS, VIDEO_CAPTION_STYLES, VIDEO_FORMATS, VIDEO_PLAN_MOTIONS, VIDEO_PLAN_STYLES, VIDEO_TRANSITIONS, VOICE_NAMES } from "@koolezt/domain";
 import type { AdRenderPlace, GeneratedAsset, PlanRenderFile, PlanRenderJob, PlanRenderJobStore, PlanRenderRecipe, PlanRenderRecipeScene, RecipeRenderInput, CreativeBrief, CreativeDnaTranscriber, MetaAdCopy, CreativeDnaRepository, CreativeProvider, FactoryRepository, SceneImageProvider, StorageProvider, VideoPlan, VideoPlanInput, VideoPlanScene, VideoPlanStyle, VoiceProvider, WinnerJob, WinnerJobRepository, WinnerVideo, WinnerVideoBatch, WinnerVideoRepository } from "@koolezt/domain";
 
 /** The renderer the service needs; implemented by PlanVideoRenderer in @koolezt/media. */
@@ -98,6 +98,7 @@ function planExtras(raw: Raw): Partial<VideoPlan> {
   const format = oneOf(VIDEO_FORMATS, raw.format);
   const hookType = oneOf(HOOK_TYPES, raw.hookType);
   const captionStyle = oneOf(VIDEO_CAPTION_STYLES, raw.captionStyle);
+  const hookPosition = oneOf(HOOK_POSITIONS, raw.hookPosition);
   const musicMood = oneOf(MUSIC_MOODS, raw.musicMood);
   const voice = oneOf(VOICE_NAMES, typeof raw.voice === "string" ? raw.voice.toLowerCase() : raw.voice);
   const voiceStyle = text(raw.voiceStyle, 200);
@@ -112,6 +113,7 @@ function planExtras(raw: Raw): Partial<VideoPlan> {
   const adCopy = canonicalizeAdCopy(raw.adCopy);
   return {
     ...(angle ? { angle } : {}), ...(format ? { format } : {}), ...(hookType ? { hookType } : {}), ...(captionStyle ? { captionStyle } : {}),
+    ...(hookPosition && hookPosition !== "TOP" ? { hookPosition } : {}), ...(raw.hookBand === true ? { hookBand: true } : {}),
     ...(musicMood ? { musicMood } : {}), ...(voice ? { voice } : {}), ...(voiceStyle ? { voiceStyle } : {}),
     ...(Object.keys(checks).length || changed || watchOut ? { review: { checks, changed, watchOut } } : {}),
     ...(adCopy ? { adCopy } : {})
@@ -764,7 +766,7 @@ export class WinnerVideoService {
       }
       return {
         version: 1, title: video.plan.title, scenes, voice: { file: fileOf(voiceAsset, voiceExtension), durationMs: voiceDurationMs }, ...(musicAsset ? { music: { file: fileOf(musicAsset, musicExtension) } } : {}),
-        hookText: video.plan.hookText, ctaText: video.plan.ctaText, targetDurationMs: batch.targetDurationMs, style: video.plan.style ?? "PHOTO_MOTION", ...(video.plan.captionStyle ? { captionStyle: video.plan.captionStyle } : {})
+        hookText: video.plan.hookText, ctaText: video.plan.ctaText, targetDurationMs: batch.targetDurationMs, style: video.plan.style ?? "PHOTO_MOTION", ...(video.plan.hookPosition ? { hookPosition: video.plan.hookPosition } : {}), ...(video.plan.hookBand ? { hookBand: true } : {}), ...(video.plan.captionStyle ? { captionStyle: video.plan.captionStyle } : {})
       };
     } finally {
       await rm(root, { recursive: true, force: true });

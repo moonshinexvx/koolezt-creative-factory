@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { combineAdMetrics, DomainError } from "@koolezt/domain";
+import { combineAdMetrics, DomainError, HOOK_POSITIONS, VIDEO_PLAN_MOTIONS } from "@koolezt/domain";
 import type {
   AdResultsReader, AdResultsRepository, AdResultsSync, ManagerPicks, MarketingReview, MarketingReviewRepository, MetaAdMetrics, Product,
-  PublishedAdVideo, ScriptFix, ScriptFixRepository, ScriptText, VideoAdResult, VideoManagerNotes, VideoPlan, WinnerVideo, WinnerVideoRepository
+  PublishedAdVideo, ScenePicture, ScriptFix, ScriptFixRepository, ScriptScene, ScriptText, VideoAdResult, VideoManagerNotes, VideoPlan, WinnerVideo, WinnerVideoRepository
 } from "@koolezt/domain";
 
 const ZERO: MetaAdMetrics = { spend: 0, impressions: 0, linkClicks: 0, purchases: 0, purchaseValue: 0 };
@@ -93,26 +93,33 @@ export type ManagerUsage = Readonly<{ model: string; inputTokens: number; output
 export interface MarketingManagerAgent {
   readonly model: string;
   reviewVideo(input: Readonly<{ product: Readonly<{ name: string; facts: readonly string[]; focus?: string }>; plan: VideoPlan; durationMs?: number; results?: ManagerResultsView; frames: readonly Readonly<{ atMs: number; jpeg: Uint8Array }>[] }>): Promise<Readonly<{ notes: VideoManagerNotes; usage: ManagerUsage }>>;
-  fixScript?(input: Readonly<{ product: Readonly<{ name: string; facts: readonly string[]; focus?: string }>; plan: VideoPlan; targetDurationMs: number; notes: VideoManagerNotes; results?: ManagerResultsView }>): Promise<Readonly<{ after: ScriptText; changes: readonly string[]; byHand: readonly string[]; usage: ManagerUsage }>>;
+  fixScript?(input: Readonly<{ product: Readonly<{ name: string; facts: readonly string[]; focus?: string }>; plan: VideoPlan; targetDurationMs: number; notes: VideoManagerNotes; results?: ManagerResultsView; before: ScriptText; photos: readonly Readonly<{ id: string; label?: string; jpeg?: Uint8Array }>[]; sceneStills: readonly (Uint8Array | undefined)[] }>): Promise<Readonly<{ after: ScriptText; changes: readonly string[]; byHand: readonly string[]; usage: ManagerUsage }>>;
   choose(input: Readonly<{ product: Readonly<{ name: string }>; pickCount: number; videos: readonly Readonly<{ videoId: string; title: string; format?: string; hookType?: string; durationMs?: number; notes: VideoManagerNotes; results?: ManagerResultsView }>[] }>): Promise<Readonly<{ picks: ManagerPicks; usage: ManagerUsage }>>;
 }
 
 export const MANAGER_MAX_VIDEOS = 30;
 export const MANAGER_PICK_MAX = 10;
 /** Rough cost per call, for the estimate shown before asking (stills + script in, notes out). */
-export const MANAGER_COST_PER_VIDEO = 0.1, MANAGER_COST_CHOICE = 0.05, MANAGER_COST_FIX = 0.08;
+export const MANAGER_COST_PER_VIDEO = 0.1, MANAGER_COST_CHOICE = 0.05, MANAGER_COST_FIX = 0.15;
 
 /** The parts of a plan a script fix may change. */
 export function scriptTextOf(plan: VideoPlan): ScriptText {
+  const pictureOf = (scene: VideoPlan["scenes"][number]): ScenePicture => scene.sceneVideoAssetId ? { kind: "CLIP", assetId: scene.sceneVideoAssetId }
+    : scene.sceneImageAssetId && scene.imageStatus === "READY" ? { kind: "AI_IMAGE", prompt: scene.imagePrompt ?? "", assetId: scene.sceneImageAssetId, photoAssetId: scene.photoAssetId }
+    : { kind: "PHOTO", photoAssetId: scene.photoAssetId };
   return {
     hookText: plan.hookText, voiceover: plan.voiceover, ctaText: plan.ctaText,
-    scenes: plan.scenes.map((scene) => ({ caption: scene.caption, ...(scene.voiceLine ? { voiceLine: scene.voiceLine } : {}), durationMs: scene.durationMs })),
+    ...(plan.hookPosition && plan.hookPosition !== "TOP" ? { hookPosition: plan.hookPosition } : {}), ...(plan.hookBand ? { hookBand: true } : {}),
+    scenes: plan.scenes.map((scene) => ({
+      caption: scene.caption, ...(scene.voiceLine ? { voiceLine: scene.voiceLine } : {}), durationMs: scene.durationMs, motion: scene.motion,
+      ...(scene.focusX !== undefined && scene.focusY !== undefined ? { focusX: scene.focusX, focusY: scene.focusY } : {}), picture: pictureOf(scene)
+    })),
     ...(plan.adCopy ? { adCopy: { primaryText: plan.adCopy.primaryTexts[0] ?? "", headline: plan.adCopy.headlines[0] ?? "" } } : {})
   };
 }
 
 /** Checks script text sent back by the page (the owner may have edited it): same scene count, lengths and durations in range. */
-export function normalizeScriptText(value: unknown, sceneCount: number): ScriptText {
+export function normalizeScriptText(value: unknown, sceneCount: number, photoIds?: ReadonlySet<string>): ScriptText {
   const raw = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
   const text = (item: unknown, max: number) => (typeof item === "string" ? item.replace(/\s+/g, " ").trim().slice(0, max) : "");
   const scenes = Array.isArray(raw.scenes) ? raw.scenes : [];
@@ -121,14 +128,40 @@ export function normalizeScriptText(value: unknown, sceneCount: number): ScriptT
   if (!voiceover) throw new DomainError("SCRIPT_FIX_INVALID", "The voiceover cannot be empty.");
   const ad = (raw.adCopy && typeof raw.adCopy === "object" ? raw.adCopy : undefined) as Record<string, unknown> | undefined;
   const primaryText = text(ad?.primaryText, 2000), headline = text(ad?.headline, 255);
+  const hookPosition = HOOK_POSITIONS.find((position) => position === raw.hookPosition);
+  const fraction = (item: unknown) => { const number = Number(item); return Number.isFinite(number) && number >= 0 && number <= 1 ? Math.round(number * 1000) / 1000 : undefined; };
+  const photo = (id: unknown) => {
+    if (typeof id !== "string" || !id) throw new DomainError("SCRIPT_FIX_INVALID", "Each scene picture needs a product photo.");
+    if (photoIds && !photoIds.has(id)) throw new DomainError("VIDEO_PHOTO_MISSING", "Choose each scene's photo from this product's photos.");
+    return id;
+  };
+  const pictureOf = (item: unknown): ScenePicture | undefined => {
+    const picture = (item && typeof item === "object" ? item : undefined) as Record<string, unknown> | undefined;
+    if (!picture) return undefined;
+    if (picture.kind === "PHOTO") return { kind: "PHOTO", photoAssetId: photo(picture.photoAssetId) };
+    if (picture.kind === "CLIP" && typeof picture.assetId === "string") return { kind: "CLIP", assetId: picture.assetId };
+    if (picture.kind === "AI_IMAGE") {
+      const prompt = text(picture.prompt, 1500);
+      if (!prompt && typeof picture.assetId !== "string") throw new DomainError("SCRIPT_FIX_INVALID", "A new AI image needs a description.");
+      return { kind: "AI_IMAGE", prompt, photoAssetId: photo(picture.photoAssetId), ...(typeof picture.assetId === "string" ? { assetId: picture.assetId } : {}) };
+    }
+    throw new DomainError("SCRIPT_FIX_INVALID", "A scene picture is not valid.");
+  };
   return {
     hookText: text(raw.hookText, 60), voiceover, ctaText: text(raw.ctaText, 40),
-    scenes: scenes.map((item) => {
+    ...(hookPosition && hookPosition !== "TOP" ? { hookPosition } : {}), ...(raw.hookBand === true ? { hookBand: true } : {}),
+    scenes: scenes.map((item): ScriptScene => {
       const scene = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
       const durationMs = Number(scene.durationMs);
       if (!Number.isInteger(durationMs) || durationMs < 1000 || durationMs > 15_000) throw new DomainError("SCRIPT_FIX_INVALID", "Each scene lasts 1 to 15 seconds.");
       const voiceLine = text(scene.voiceLine, 300);
-      return { caption: text(scene.caption, 80), ...(voiceLine ? { voiceLine } : {}), durationMs };
+      const motion = VIDEO_PLAN_MOTIONS.find((value) => value === scene.motion);
+      const focusX = fraction(scene.focusX), focusY = fraction(scene.focusY);
+      const picture = pictureOf(scene.picture);
+      return {
+        caption: text(scene.caption, 80), ...(voiceLine ? { voiceLine } : {}), durationMs, ...(motion ? { motion } : {}),
+        ...(focusX !== undefined && focusY !== undefined && (focusX !== 0.5 || focusY !== 0.5) ? { focusX, focusY } : {}), ...(picture ? { picture } : {})
+      };
     }),
     ...(primaryText && headline ? { adCopy: { primaryText, headline } } : {})
   };
@@ -154,7 +187,10 @@ export class MarketingManagerService {
       editPlan(videoId: string, plan: unknown): Promise<WinnerVideo>;
       saveAdCopy(videoId: string, adCopy: unknown): Promise<WinnerVideo>;
       makeVideo(batchId: string, videoId: string): Promise<unknown>;
+      requestSceneImages(videoId: string, sceneIndexes: readonly number[]): Promise<unknown>;
     }>;
+    /** A small JPEG still of a stored image or clip, for Claude to look at. */
+    still?: (assetId: string, known?: Readonly<{ storageKey: string; mimeType: string }>) => Promise<Uint8Array>;
     now?: () => Date; id?: () => string;
   }>) {}
 
@@ -234,9 +270,20 @@ export class MarketingManagerService {
       const batch = await this.d.videos.getBatch(video.batchId);
       const product = await this.d.products.getProduct(batch.productId);
       const found = (await this.d.results?.([video.id]).catch(() => ({} as Readonly<Record<string, VideoResults>>)))?.[video.id];
+      const before = scriptTextOf(video.plan);
+      const still = this.d.still;
+      const productFiles = new Map(product.assets.map((asset) => [asset.id, { storageKey: asset.storageKey, mimeType: asset.mimeType }]));
+      const look = (assetId: string) => still ? still(assetId, productFiles.get(assetId)).catch(() => undefined) : Promise.resolve(undefined);
+      const photos = [];
+      for (const asset of product.assets.filter((item) => item.kind === "IMAGE").slice(0, 10)) photos.push({ id: asset.id, ...(asset.label ? { label: asset.label } : {}), ...(await look(asset.id).then((jpeg) => (jpeg ? { jpeg } : {}))) });
+      const sceneStills = [];
+      for (const scene of before.scenes) {
+        const picture = scene.picture;
+        sceneStills.push(!picture ? undefined : await look(picture.kind === "PHOTO" ? picture.photoAssetId : picture.kind === "CLIP" ? picture.assetId : picture.assetId ?? picture.photoAssetId));
+      }
       const written = await agent.fixScript({
         product: { name: product.name, facts: product.claims.map((claim) => claim.text), ...(product.creativeNotes ? { focus: product.creativeNotes } : {}) },
-        plan: video.plan, targetDurationMs: batch.targetDurationMs, notes,
+        plan: video.plan, targetDurationMs: batch.targetDurationMs, notes, before, photos, sceneStills,
         ...(found?.ads.length ? { results: { ads: found.ads.length, ...(found.lifetime ? { lifetime: found.lifetime } : {}), ...(found.currency ? { currency: found.currency } : {}) } } : {})
       });
       await fixes.save({ ...fix, status: "PROPOSED", after: written.after, changes: written.changes, byHand: written.byHand, usage: written.usage, updatedAt: this.now() });
@@ -246,31 +293,73 @@ export class MarketingManagerService {
     return true;
   }
 
-  /** The owner's approval: puts the (possibly edited) script into the plan, and remakes the video when asked. */
+  /**
+   * The owner's approval: puts the (possibly edited) script, pictures and hook look into the plan, and remakes the video
+   * when asked. Scenes given a new AI image get it made first (paid, as when asked by hand); the remake then waits for them.
+   */
   async applyFix(fixId: string, value: unknown, remake: boolean): Promise<ScriptFix> {
     const fixes = this.fixStore(), plans = this.d.plans!;
     const fix = await fixes.get(fixId);
     if (fix.status !== "PROPOSED") throw new DomainError("SCRIPT_FIX_NOT_READY", "This fix is not waiting for approval.");
     const video = await this.d.videos.getVideo(fix.videoId);
     if (video.updatedAt !== fix.basedOn) throw new DomainError("SCRIPT_FIX_OUTDATED", "The plan was changed after this fix was written. Ask for a new fix.");
-    const after = normalizeScriptText(value ?? fix.after, video.plan.scenes.length);
+    const batch = await this.d.videos.getBatch(video.batchId);
+    const product = await this.d.products.getProduct(batch.productId);
+    const photoIds = new Set(product.assets.filter((asset) => asset.kind === "IMAGE").map((asset) => asset.id));
+    const after = normalizeScriptText(value ?? fix.after, video.plan.scenes.length, photoIds);
+    const newImages: number[] = [];
+    const scenes = video.plan.scenes.map((scene, index) => {
+      const changed = after.scenes[index]!;
+      const { voiceLine: _line, focusX: _x, focusY: _y, ...kept } = scene;
+      void _line; void _x; void _y;
+      let next: Record<string, unknown> = {
+        ...kept, caption: changed.caption, durationMs: changed.durationMs, ...(changed.motion ? { motion: changed.motion } : {}),
+        ...(changed.voiceLine ? { voiceLine: changed.voiceLine } : {}),
+        ...(changed.focusX !== undefined && changed.focusY !== undefined ? { focusX: changed.focusX, focusY: changed.focusY } : {})
+      };
+      const picture = changed.picture;
+      const withoutMedia = () => { const { sceneImageAssetId: _i, imageStatus: _s, imageError: _e, sceneVideoAssetId: _v, videoStartMs: _vs, videoDurationMs: _vd, ...rest } = next; void _i; void _s; void _e; void _v; void _vs; void _vd; return rest; };
+      if (picture?.kind === "PHOTO" && (scene.sceneImageAssetId || scene.sceneVideoAssetId || picture.photoAssetId !== scene.photoAssetId)) next = { ...withoutMedia(), photoAssetId: picture.photoAssetId };
+      else if (picture?.kind === "AI_IMAGE" && picture.assetId !== scene.sceneImageAssetId) {
+        next = { ...withoutMedia(), photoAssetId: picture.photoAssetId, imagePrompt: picture.prompt };
+        newImages.push(index);
+      }
+      return next;
+    });
+    const { hookPosition: _p, hookBand: _b, ...planRest } = video.plan;
+    void _p; void _b;
     const plan = {
-      ...video.plan, hookText: after.hookText, voiceover: after.voiceover, ctaText: after.ctaText,
-      scenes: video.plan.scenes.map((scene, index) => {
-        const changed = after.scenes[index]!;
-        const { voiceLine: _old, ...rest } = scene;
-        void _old;
-        return { ...rest, caption: changed.caption, durationMs: changed.durationMs, ...(changed.voiceLine ? { voiceLine: changed.voiceLine } : {}) };
-      })
+      ...planRest, hookText: after.hookText, voiceover: after.voiceover, ctaText: after.ctaText, scenes,
+      ...(after.hookPosition ? { hookPosition: after.hookPosition } : {}), ...(after.hookBand ? { hookBand: true } : {})
     };
     await plans.editPlan(video.id, plan);
     if (after.adCopy) {
       const old = video.plan.adCopy;
       await plans.saveAdCopy(video.id, { primaryTexts: [after.adCopy.primaryText], headlines: [after.adCopy.headline], description: old?.description ?? "", callToAction: old?.callToAction ?? "SHOP_NOW" });
     }
-    const applied = await fixes.save({ ...fix, status: "APPLIED", after, updatedAt: this.now() });
-    if (remake) await plans.makeVideo(video.batchId, video.id);
+    if (newImages.length) await plans.requestSceneImages(video.id, newImages);
+    const applied = await fixes.save({ ...fix, status: "APPLIED", after, ...(remake && newImages.length ? { remakeWhenReady: true } : {}), updatedAt: this.now() });
+    if (remake && !newImages.length) await plans.makeVideo(video.batchId, video.id);
     return applied;
+  }
+
+  /** Remakes videos whose approved fix was waiting for new AI images, once they are made; a failed image stops it for a hand fix. */
+  async remakeWhenImagesReady(): Promise<number> {
+    const fixes = this.d.fixes, plans = this.d.plans;
+    if (!fixes || !plans) return 0;
+    let started = 0;
+    for (const fix of await fixes.waitingRemakes()) {
+      const video = await this.d.videos.getVideo(fix.videoId).catch(() => undefined);
+      if (video?.plan.scenes.some((scene) => scene.imageStatus === "GENERATING")) continue;
+      const failed = video?.plan.scenes.some((scene) => scene.imageStatus === "FAILED");
+      if (video && !failed && (video.status === "PLANNED" || video.status === "FAILED")) {
+        try { await plans.makeVideo(video.batchId, video.id); started++; await fixes.save({ ...fix, remakeWhenReady: false, updatedAt: this.now() }); }
+        catch (error) { await fixes.save({ ...fix, remakeWhenReady: false, error: `The remake could not start: ${message(error)}`, updatedAt: this.now() }); }
+      } else {
+        await fixes.save({ ...fix, remakeWhenReady: false, ...(failed ? { error: "A new AI image failed, so the video was not remade. Open the plan, fix that scene, then click Make video." } : {}), updatedAt: this.now() });
+      }
+    }
+    return started;
   }
 
   async discardFix(fixId: string): Promise<ScriptFix> {
