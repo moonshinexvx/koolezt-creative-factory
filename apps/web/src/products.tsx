@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "./api.js";
 import { MakeVideos } from "./make-videos.js";
 import { storeTextChanges, type TextChanges } from "./store-text.js";
@@ -44,6 +44,11 @@ export function ProductsPage({ sidebar, products, onChanged, isOwner }: Readonly
   const [pick, setPick] = useState<{ description: boolean; added: Set<string>; gone: Set<string> }>({ description: false, added: new Set(), gone: new Set() });
   const [storeKinds, setStoreKinds] = useState<Map<string, string>>(new Map());
   const fileInput = useRef<HTMLInputElement>(null);
+  const storeArea = useRef<HTMLDivElement>(null);
+  // Resync's messages are shown under its button.
+  const storeNotice = notice.startsWith("Synced") || notice.startsWith("The store's text");
+  // Brings the store's changes into view when a resync finds them.
+  useEffect(() => { if (changes) storeArea.current?.scrollIntoView({ behavior: "smooth", block: "center" }); }, [changes]);
   const selected = creating ? undefined : products.find((product) => product.id === selectedId);
   const open = (product: any) => { setCreating(false); setSelectedId(product.id); setDraft(draftFrom(product)); setError(""); setNotice(""); setChanges(undefined); };
   const run = async (action: () => Promise<void>, failure: string) => {
@@ -131,10 +136,9 @@ export function ProductsPage({ sidebar, products, onChanged, isOwner }: Readonly
 
   return <main className="app-shell">{sidebar}{list}<section className="workspace workspace-static winner-workspace"><div className="workspace-panel">
     {error && <p className="error" role="alert">{error}</p>}
-    {notice && <p className="notice" role="status">{notice}</p>}
+    {notice && !storeNotice && <p className="notice" role="status">{notice}</p>}
     {/* Making videos is the main job here, so it comes first; the product details and photos follow. */}
     {selected && <MakeVideos key={`${selected.id}:${photos.length}`} productId={selected.id} reportReady={photos.length > 0} />}
-    {storeBox}
     <section className="card product-form"><h2>{selected ? selected.name : "Add a product"}</h2>
       <p className="muted">The AI only uses what you write here: facts are the only claims new videos may make, and the photos are the only images they show.</p>
       {field("name", "Product name")}
@@ -147,6 +151,8 @@ export function ProductsPage({ sidebar, products, onChanged, isOwner }: Readonly
       <div className="winner-actions"><button className="primary" disabled={working} onClick={() => void save()}>{working ? "Saving…" : selected ? "Save changes" : "Create product"}</button>
         {selected && <button disabled={working} onClick={() => void resync()} title="Get the current photos from the store again, and compare the description and facts with the store">Resync from store</button>}
         {selected && isOwner && <button className="danger" disabled={working} onClick={() => void remove()}>Delete product</button>}</div>
+      {/* Resync's result sits right under its button (it used to appear far above, out of sight). */}
+      <div ref={storeArea}>{notice && storeNotice && <p className="notice" role="status">{notice}</p>}{storeBox}</div>
     </section>
     {selected && <section className="card"><h3>Product photos</h3>
       <p className="muted">New videos are built only from these photos. The first one is the main photo. Use clear, high-resolution images of the real product. Changed the mockups on the store? Click <b>Resync from store</b> above.</p>
