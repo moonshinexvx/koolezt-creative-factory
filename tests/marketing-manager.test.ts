@@ -11,7 +11,7 @@ import { combineAdMetrics } from "@koolezt/domain";
 import type { AdResultsReader, Product, VideoManagerNotes, WinnerVideo, WinnerVideoBatch } from "@koolezt/domain";
 import { InMemoryAdResultsStore, InMemoryMarketingReviewStore, InMemoryScriptFixStore, InMemoryWinnerVideoStore } from "@koolezt/infrastructure";
 import { reviewFrameTimes, videoFrame } from "@koolezt/media";
-import { ClaudeMarketingManager, HttpMetaAdsGateway, MANAGER_FIX_SYSTEM, MANAGER_PICKS_SYSTEM, MANAGER_VIDEO_SYSTEM } from "@koolezt/providers";
+import { ClaudeMarketingManager, fitToSchema, HttpMetaAdsGateway, MANAGER_FIX_SYSTEM, videoNotesSchema, MANAGER_PICKS_SYSTEM, MANAGER_VIDEO_SYSTEM } from "@koolezt/providers";
 
 const PRODUCT = "11111111-1111-4111-8111-111111111111";
 const V1 = "aaaaaaaa-0000-4000-8000-000000000001", V2 = "aaaaaaaa-0000-4000-8000-000000000002", V3 = "aaaaaaaa-0000-4000-8000-000000000003";
@@ -353,5 +353,27 @@ describe("Marketing Manager script fixes", () => {
     answer.scenes.push({ caption: "c", voiceLine: "", durationMs: 1000 });
     await expect(manager.fixScript({ product: { name: "Sign", facts: [] }, plan, targetDurationMs: 15_000, notes: notes("MAYBE", 5) })).rejects.toMatchObject({ code: "MARKETING_REVIEW_INVALID" });
     expect(brief).toMatchObject({ targetSeconds: 15, review: { mustFix: ["Slow hook"] }, script: { onScreenHook: "Old", scenes: [{ scene: 1, shows: "Close-up of the sign", spokenLine: "A line" }, { scene: 2 }], adText: "none yet" } });
+  });
+});
+
+describe("Marketing Manager answers that run long", () => {
+  it("shortens notes past their limit instead of failing a paid review (the 2026-12-18 failure)", async () => {
+    const long = "The product never appears clearly: every scene shows the dog and the sign is cut off at the bottom edge, so a viewer cannot tell what is being sold, what the names look like, or that it is made of metal at all, which wastes the hook. ".repeat(2);
+    const reply = { ...notes("SKIP", 3), mustFix: [long, "Short one"], strengths: ["a", "b", "c", "d", "e", "f"] };
+    const client = { messages: { create: async () => ({ content: [{ type: "text", text: JSON.stringify(reply) }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }) } } as any;
+    const manager = new ClaudeMarketingManager({ apiKey: "k", model: "claude-opus-5-5" }, client);
+    const plan = { title: "T", keepsFromWinner: "", changes: "", hookText: "h", voiceover: "v", ctaText: "c", scenes: [] } as never;
+    const { notes: fitted } = await manager.reviewVideo({ product: { name: "Sign", facts: [] }, plan, frames: [{ atMs: 0, jpeg: new Uint8Array([1]) }] });
+    expect(fitted.mustFix[0]!.length).toBeLessThanOrEqual(320);
+    expect(fitted.mustFix[0]!.endsWith("…")).toBe(true);
+    expect(fitted.mustFix[0]!.startsWith("The product never appears clearly")).toBe(true);
+    expect(fitted.mustFix[1]).toBe("Short one");
+    expect(fitted.strengths).toHaveLength(4);
+  });
+
+  it("keeps strict checks where shortening would change meaning: choices and the number of scenes", () => {
+    expect(fitToSchema({ verdict: "MAYBE?", score: 5 }, videoNotesSchema)).toMatchObject({ verdict: "MAYBE?" });
+    const scenes = { type: "array", minItems: 2, maxItems: 2, items: { type: "string", maxLength: 5 } };
+    expect(fitToSchema(["abcdefgh", "b", "c"], scenes)).toEqual(["abcd…", "b", "c"]);
   });
 });

@@ -62,7 +62,7 @@ export const videoNotesSchema = {
     score: { type: "integer", minimum: 1, maximum: 10 },
     angle: text(60), summary: text(300, "One or two sentences: the verdict and the main reason."),
     checks: { type: "object", additionalProperties: false, required: [...MANAGER_CHECKS], properties: Object.fromEntries(MANAGER_CHECKS.map((check) => [check, { type: "string", enum: ["STRONG", "OK", "WEAK"] }])) },
-    strengths: lines(4, 160), mustFix: lines(4, 200), shouldFix: lines(4, 200)
+    strengths: lines(4, 240), mustFix: lines(4, 320), shouldFix: lines(4, 320)
   }
 } as const;
 
@@ -86,9 +86,31 @@ export function scriptFixSchema(sceneCount: number) {
       hookText: text(60), voiceover: text(900), ctaText: text(40),
       scenes: { type: "array", minItems: sceneCount, maxItems: sceneCount, items: { type: "object", additionalProperties: false, required: ["caption", "voiceLine", "durationMs"], properties: { caption: text(80), voiceLine: text(300), durationMs: { type: "integer", minimum: 1000, maximum: 15000 } } } },
       adCopy: { type: "object", additionalProperties: false, required: ["primaryText", "headline"], properties: { primaryText: text(600), headline: text(60) } },
-      changes: lines(8, 240), byHand: lines(4, 240)
+      changes: lines(8, 320), byHand: lines(4, 320)
     }
   } as const;
+}
+
+/**
+ * Shortens free text Claude wrote past a limit (the API sends limits as hints only), and drops extra items of
+ * lists without a minimum. Lists with a minimum (such as the scenes) and everything else stay strictly checked.
+ */
+export function fitToSchema(value: unknown, schema: Readonly<Record<string, unknown>>): unknown {
+  if (typeof value === "string" && typeof schema.maxLength === "number" && value.length > schema.maxLength && !schema.enum) {
+    const max = schema.maxLength;
+    const cut = value.slice(0, max - 1);
+    const space = cut.lastIndexOf(" ");
+    return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,;:.-]+$/, "")}…`;
+  }
+  if (Array.isArray(value) && schema.items && typeof schema.items === "object") {
+    const items = value.map((item) => fitToSchema(item, schema.items as Readonly<Record<string, unknown>>));
+    return typeof schema.maxItems === "number" && schema.minItems === undefined ? items.slice(0, schema.maxItems) : items;
+  }
+  if (value && typeof value === "object" && !Array.isArray(value) && schema.properties && typeof schema.properties === "object") {
+    const properties = schema.properties as Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, properties[key] ? fitToSchema(item, properties[key]!) : item]));
+  }
+  return value;
 }
 
 type Usage = { inputTokens: number; outputTokens: number; cacheReadTokens: number };
@@ -135,6 +157,7 @@ export class ClaudeMarketingManager {
     const output = message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
     let parsed: unknown;
     try { parsed = JSON.parse(output); } catch { throw new DomainError("MARKETING_REVIEW_INVALID", "Claude returned a review that could not be read."); }
+    parsed = fitToSchema(parsed, schema);
     const violation = schemaViolation(parsed, schema);
     if (violation) throw new DomainError("MARKETING_REVIEW_INVALID", `Claude's review was outside the allowed format: ${violation}.`);
     return { value: parsed as T, usage: { model: this.config.model, ...usage, costUsd: cost(usage) } };
