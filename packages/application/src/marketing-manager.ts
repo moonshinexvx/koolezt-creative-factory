@@ -344,7 +344,8 @@ export class MarketingManagerService {
     if (video.updatedAt !== fix.basedOn) throw new DomainError("SCRIPT_FIX_OUTDATED", "The plan was changed after this fix was written. Ask for a new fix.");
     const batch = await this.d.videos.getBatch(video.batchId);
     const product = await this.d.products.getProduct(batch.productId);
-    const photoIds = new Set(product.assets.filter((asset) => asset.kind === "IMAGE").map((asset) => asset.id));
+    // The product's photos, plus any a scene already uses (a photo later removed from the product may stay where it is).
+    const photoIds = new Set([...product.assets.filter((asset) => asset.kind === "IMAGE").map((asset) => asset.id), ...video.plan.scenes.map((scene) => scene.photoAssetId)]);
     const after = normalizeScriptText(value ?? fix.after, video.plan.scenes.length, photoIds);
     const newImages: number[] = [];
     const scenes = video.plan.scenes.map((scene, index) => {

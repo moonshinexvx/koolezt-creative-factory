@@ -206,6 +206,12 @@ describe("winner to videos", () => {
       expect((await setup.videos.getVideo(first!.id)).plan).toMatchObject({ title: "Edited", scenes });
       expect(edited.status).toBe("PLANNED");
       await expect(setup.service.editPlan(first!.id, { ...first!.plan, scenes: [{ ...scenes[0]!, photoAssetId: crypto.randomUUID() }, scenes[1]!] })).rejects.toMatchObject({ code: "VIDEO_PHOTO_MISSING" });
+      // A photo the plan already uses may stay even after it is removed from the product.
+      const stored = await setup.videos.getVideo(first!.id);
+      const kept = crypto.randomUUID();
+      await setup.videos.updateVideo({ ...stored, plan: { ...stored.plan, scenes: stored.plan.scenes.map((sc, index) => index === 0 ? { ...sc, photoAssetId: kept } : sc) } });
+      const keptPlan = (await setup.videos.getVideo(first!.id)).plan;
+      expect((await setup.service.editPlan(first!.id, { ...keptPlan, title: "Kept photo" })).plan.scenes[0]!.photoAssetId).toBe(kept);
       await setup.service.makeVideos(first!.batchId, [first!.id]);
       await expect(setup.service.editPlan(first!.id, edited.plan)).rejects.toMatchObject({ code: "VIDEO_BUSY" });
     } finally { await setup.dispose(); }

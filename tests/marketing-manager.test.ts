@@ -290,6 +290,16 @@ describe("Marketing Manager script fixes", () => {
     await expect(service.applyFix(fix.id, undefined, true)).rejects.toMatchObject({ code: "SCRIPT_FIX_NOT_READY" });
   });
 
+  it("approves a fix for a scene that keeps a photo later removed from the product", async () => {
+    const { service, videos, plans } = await setupFixes();
+    // Scene 2 was made from a photo the product no longer has (removed by a resync); its finished image stays.
+    await videos.updateVideo({ ...(await videos.getVideo(V1)), plan: { ...(await videos.getVideo(V1)).plan, scenes: [scene("One", 7000), scene("Two", 8000, { photoAssetId: "removed-photo", imageStatus: "READY" })] as never } });
+    const fix = await service.requestFix(V1, "owner");
+    await service.runNextFix();
+    expect(await service.applyFix(fix.id, undefined, false)).toMatchObject({ status: "APPLIED" });
+    expect(plans.editPlan.mock.calls[0]![1].scenes[1]).toMatchObject({ photoAssetId: "removed-photo" });
+  });
+
   it("refuses a fix for a plan changed since, an unreviewed video, bad edits, and can discard or approve without remaking", async () => {
     const { service, videos, fixes, plans, store } = await setupFixes();
     const first = await service.requestFix(V1, "owner");

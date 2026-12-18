@@ -400,7 +400,9 @@ export class WinnerVideoService {
     if (generating(video)) throw new DomainError("SCENE_IMAGES_IN_PROGRESS", "AI scene images are being made for this plan. Edit it after they finish.");
     const batch = await this.d.videos.getBatch(video.batchId);
     const { photos } = await this.productPhotos(batch.productId, Number.POSITIVE_INFINITY);
-    if (plan.scenes.some((scene) => !photos.some((photo) => photo.id === scene.photoAssetId))) throw new DomainError("VIDEO_PHOTO_MISSING", "Choose each scene's photo from this product's photos.");
+    // A photo the plan already uses may stay even if it was later removed from the product; new choices must be current photos.
+    const inUse = new Set(video.plan.scenes.map((scene) => scene.photoAssetId));
+    if (plan.scenes.some((scene) => !inUse.has(scene.photoAssetId) && !photos.some((photo) => photo.id === scene.photoAssetId))) throw new DomainError("VIDEO_PHOTO_MISSING", "Choose each scene's photo from this product's photos.");
     const { failureMessage: _f, ...rest } = video;
     void _f;
     // Only images this plan already made may be kept; anything else falls back to the product photo.
