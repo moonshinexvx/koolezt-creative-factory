@@ -344,8 +344,8 @@ describe("Marketing Manager script fixes", () => {
     const sceneAnswer = (caption: string, extra: Record<string, unknown> = {}) => ({ caption, voiceLine: "", durationMs: 7500, motion: "ZOOM_IN", focusX: 0.5, focusY: 0.5, pictureChange: "KEEP", photoNumber: 0, imagePrompt: "", ...extra });
     const answer: any = {
       hookText: "New hook", voiceover: "New words.", ctaText: "Shop", hookPosition: "BOTTOM", hookBand: true,
-      scenes: [sceneAnswer("a", { motion: "PAN_UP", focusX: 0.3, focusY: 1.4 }), sceneAnswer("b", { pictureChange: "USE_PHOTO", photoNumber: 2 })],
-      adCopy: { primaryText: "p", headline: "h" }, changes: ["Scene 2 uses photo 2"], byHand: []
+      scenes: [sceneAnswer("a", { motion: "PAN_UP", focusX: 0.3, focusY: 1.4 }), sceneAnswer("b", { pictureChange: "NEW_AI_IMAGE", photoNumber: 2, imagePrompt: "The sign on a porch" })],
+      adCopy: { primaryText: "p", headline: "h" }, changes: ["Scene 2 gets a new AI image from photo 2"], byHand: []
     };
     const client = { messages: { create: async (request: any) => { requests.push(request); return { content: [{ type: "text", text: JSON.stringify(answer) }], stop_reason: "end_turn", usage: { input_tokens: 4000, output_tokens: 2000 } }; } } } as any;
     const manager = new ClaudeMarketingManager({ apiKey: "k", model: "claude-opus-5-5" }, client);
@@ -356,7 +356,7 @@ describe("Marketing Manager script fixes", () => {
     const fixed = await manager.fixScript(input);
     expect(fixed.after).toEqual({
       hookText: "New hook", voiceover: "New words.", ctaText: "Shop", hookPosition: "BOTTOM", hookBand: true, adCopy: { primaryText: "p", headline: "h" },
-      scenes: [{ caption: "a", durationMs: 7500, motion: "PAN_UP", focusX: 0.3, focusY: 1, picture: { kind: "PHOTO", photoAssetId: "photo-1" } }, { caption: "b", durationMs: 7500, motion: "ZOOM_IN", picture: { kind: "PHOTO", photoAssetId: "photo-2" } }]
+      scenes: [{ caption: "a", durationMs: 7500, motion: "PAN_UP", focusX: 0.3, focusY: 1, picture: { kind: "PHOTO", photoAssetId: "photo-1" } }, { caption: "b", durationMs: 7500, motion: "ZOOM_IN", picture: { kind: "AI_IMAGE", prompt: "The sign on a porch", photoAssetId: "photo-2" } }]
     });
     expect(fixed.usage.costUsd).toBe(0.056);
     expect(requests[0].system).toBe(MANAGER_FIX_SYSTEM);
@@ -367,10 +367,16 @@ describe("Marketing Manager script fixes", () => {
     expect(brief).toMatchObject({ targetSeconds: 15, review: { mustFix: ["Wrong product in scene 2"] }, plan: { onScreenHook: "Old", hookPosition: "TOP", hookBand: false, scenes: [{ scene: 1, shot: "Close-up of the sign", picture: "product photo 1", motion: "ZOOM_IN" }, { scene: 2 }], adText: "none yet" } });
     expect(requests[0].output_config.format.schema.properties.scenes.description).toMatch(/minItems 2.*maxItems 2/);
     // A new AI image keeps the scene's photo as its reference unless another is named; a photo that doesn't exist goes to "by hand".
-    answer.scenes = [sceneAnswer("a", { pictureChange: "NEW_AI_IMAGE", imagePrompt: "The sign on a cabin door at golden hour" }), sceneAnswer("b", { pictureChange: "USE_PHOTO", photoNumber: 9 })];
+    // Square store photos are never put in a scene as they are: the option is gone, and a new AI image without a prompt goes to "by hand".
+    expect(requests[0].output_config.format.schema.properties.scenes.items.properties.pictureChange.enum).toEqual(["KEEP", "NEW_AI_IMAGE"]);
+    expect(MANAGER_FIX_SYSTEM).toMatch(/square mockups/);
+    answer.scenes = [sceneAnswer("a", { pictureChange: "NEW_AI_IMAGE", imagePrompt: "The sign on a cabin door at golden hour" }), sceneAnswer("b", { pictureChange: "NEW_AI_IMAGE", photoNumber: 9 })];
     const second = await manager.fixScript(input);
     expect(second.after.scenes.map((sc) => sc.picture)).toEqual([{ kind: "AI_IMAGE", prompt: "The sign on a cabin door at golden hour", photoAssetId: "photo-1" }, { kind: "PHOTO", photoAssetId: "photo-1" }]);
-    expect(second.byHand).toEqual(["Scene 2: choose a better product photo."]);
+    expect(second.byHand).toEqual(["Scene 2: make a new picture."]);
+    answer.scenes = [sceneAnswer("a"), sceneAnswer("b", { pictureChange: "USE_PHOTO", photoNumber: 2 })];
+    await expect(manager.fixScript(input)).rejects.toMatchObject({ code: "MARKETING_REVIEW_INVALID" });
+    answer.scenes = [sceneAnswer("a"), sceneAnswer("b")];
     // An answer with a different number of scenes is rejected on our side.
     answer.scenes.push(sceneAnswer("c"));
     await expect(manager.fixScript(input)).rejects.toMatchObject({ code: "MARKETING_REVIEW_INVALID" });

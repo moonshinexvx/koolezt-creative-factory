@@ -82,7 +82,7 @@ What you can change:
 - Words: the on-screen hook (at most 60 characters), voiceover (at most 900), call to action (at most 40), each scene's caption (at most 80) and spoken line, and the ad's primary text (at most 600) and headline (at most 60).
 - Hook look: hookPosition TOP, MIDDLE or BOTTOM, and hookBand (a dark band behind the hook text). Put the hook where it does not cover the product, the names or a face; use the band when the picture behind it is busy.
 - Per scene, its length (1000-15000 ms; all scenes add up to about the target length), its motion (ZOOM_IN, ZOOM_OUT, PAN_LEFT, PAN_RIGHT, PAN_UP, PAN_DOWN, DRIFT) and its zoom point (focusX, focusY: 0-1 across and down the picture; 0.5, 0.5 is the middle) so the important part stays in frame.
-- Per scene, its picture: KEEP it, USE_PHOTO (photoNumber = one of the store's product photos), or NEW_AI_IMAGE (an AI image made from product photo photoNumber plus your imagePrompt: describe the scene, setting, light and camera; the product is copied from the photo, so never describe a different product, size, shape or text). Prefer a real product photo when a scene shows the wrong product or looks fake. Only change a picture for a reason from the review.
+- Per scene, its picture: KEEP it, or NEW_AI_IMAGE (a new vertical 9:16 AI image made from product photo photoNumber plus your imagePrompt: describe the scene, setting, light and camera; the product is copied exactly from the photo, so never describe a different product, size, shape or text). The store's product photos are square mockups: they look wrong in a vertical video, so a scene never shows one as it is. When a scene shows the wrong product, garbled text or looks fake, make a NEW_AI_IMAGE from the product photo that shows the right design. Only change a picture for a reason from the review.
 
 Rules:
 - Fix every "must fix" item you can, then the "should fix" items. Keep what already works; do not change things for the sake of it.
@@ -90,7 +90,7 @@ Rules:
 - The voiceover is what is spoken, start to finish; keep it speakable in the target length (about 2.5 words a second) and make each scene's spoken line the part heard during that scene.
 - Use only the product facts. Never invent a material, size, price, discount, review or claim.
 - photoNumber is 0 when not used; imagePrompt is empty unless NEW_AI_IMAGE.
-- changes: each change in a few plain words and why (for example "Scene 5 now uses product photo 2: the AI image showed a square sign we do not sell").
+- changes: each change in a few plain words and why (for example "Scene 5 gets a new AI image from product photo 2: the old one showed a square sign we do not sell").
 - byHand: only what you still cannot fix this way (for example "film the sign on a real door"), as a clear instruction. Empty when there are none.`;
 
 const text = (max: number, description?: string) => ({ type: "string", maxLength: max, ...(description ? { description } : {}) });
@@ -132,7 +132,7 @@ export function scriptFixSchema(sceneCount: number) {
         properties: {
           caption: text(80), voiceLine: text(300), durationMs: { type: "integer", minimum: 1000, maximum: 15000 },
           motion: { type: "string", enum: [...VIDEO_PLAN_MOTIONS] }, focusX: { type: "number" }, focusY: { type: "number" },
-          pictureChange: { type: "string", enum: ["KEEP", "USE_PHOTO", "NEW_AI_IMAGE"] }, photoNumber: { type: "integer" }, imagePrompt: text(1200)
+          pictureChange: { type: "string", enum: ["KEEP", "NEW_AI_IMAGE"] }, photoNumber: { type: "integer" }, imagePrompt: text(1200)
         } } },
       adCopy: { type: "object", additionalProperties: false, required: ["primaryText", "headline"], properties: { primaryText: text(600), headline: text(60) } },
       changes: lines(8, 320), byHand: lines(4, 320)
@@ -320,7 +320,7 @@ export class ClaudeMarketingManager {
     for (const [index, photo] of photos.entries()) if (photo.jpeg) content.push({ type: "text", text: `Store product photo ${index + 1}${photo.label ? ` (${photo.label.slice(0, 80)})` : ""}` }, image(photo.jpeg));
     for (const [index, still] of input.sceneStills.slice(0, plan.scenes.length).entries()) if (still) content.push({ type: "text", text: `Scene ${index + 1} picture now` }, image(still));
     const schema = scriptFixSchema(plan.scenes.length);
-    type SceneAnswer = { caption: string; voiceLine: string; durationMs: number; motion: (typeof VIDEO_PLAN_MOTIONS)[number]; focusX: number; focusY: number; pictureChange: "KEEP" | "USE_PHOTO" | "NEW_AI_IMAGE"; photoNumber: number; imagePrompt: string };
+    type SceneAnswer = { caption: string; voiceLine: string; durationMs: number; motion: (typeof VIDEO_PLAN_MOTIONS)[number]; focusX: number; focusY: number; pictureChange: "KEEP" | "NEW_AI_IMAGE"; photoNumber: number; imagePrompt: string };
     type Answer = { hookText: string; voiceover: string; ctaText: string; hookPosition: (typeof HOOK_POSITIONS)[number]; hookBand: boolean; scenes: SceneAnswer[]; adCopy: { primaryText: string; headline: string }; changes: string[]; byHand: string[] };
     const { value, usage } = await this.call<Answer>(MANAGER_FIX_SYSTEM, content, schema, 10_000);
     if (!value.voiceover.trim()) throw new DomainError("MARKETING_REVIEW_INVALID", "Claude returned a script without a voiceover.");
@@ -331,10 +331,8 @@ export class ClaudeMarketingManager {
       const chosen = scene.photoNumber >= 1 && scene.photoNumber <= photos.length ? photos[scene.photoNumber - 1]!.id : undefined;
       const oldPhoto = old.picture && old.picture.kind !== "CLIP" ? old.picture.photoAssetId : photos[0]?.id;
       let picture = old.picture;
-      if (scene.pictureChange === "USE_PHOTO") {
-        if (chosen) picture = { kind: "PHOTO", photoAssetId: chosen };
-        else byHand.push(`Scene ${index + 1}: choose a better product photo.`);
-      } else if (scene.pictureChange === "NEW_AI_IMAGE") {
+      // Square store photos are never put in a scene as they are; a picture change is always a new vertical AI image.
+      if (scene.pictureChange === "NEW_AI_IMAGE") {
         const reference = chosen ?? oldPhoto;
         if (scene.imagePrompt.trim() && reference) picture = { kind: "AI_IMAGE", prompt: scene.imagePrompt.trim(), photoAssetId: reference };
         else byHand.push(`Scene ${index + 1}: make a new picture.`);
