@@ -18,7 +18,9 @@ export class PublisherClient {
     } catch {
       throw new DomainError("PUBLISHER_UNREACHABLE", "Publisher is not answering. Check that it is running on the server.");
     }
-    const body = await response.json().catch(() => ({})) as { message?: string };
+    const body = await response.json().catch(() => ({})) as { error?: string; message?: string };
+    // An earlier version of the video is already approved there: the caller may send the remake as a new post.
+    if (!response.ok && body.error === "ALREADY_APPROVED") throw new DomainError("PUBLISHER_ALREADY_APPROVED", `Publisher: ${body.message ?? "already approved"}`);
     if (!response.ok) throw new DomainError("PUBLISHER_REFUSED", `Publisher: ${body.message ?? `HTTP ${response.status}`}`);
     return body;
   }

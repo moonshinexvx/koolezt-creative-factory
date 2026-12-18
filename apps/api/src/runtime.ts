@@ -249,7 +249,7 @@ export function createRuntime(env = process.env) {
   const adResults = new AdResultsService({
     store: new PostgresAdResultsStore(pool),
     ...(metaAds ? { reader: metaAds } : {}),
-    ...(publisher ? { publishedVideos: async () => (await publisher.kcfAdVideos()).flatMap((row) => /^cf-video:[0-9a-f-]{36}$/.test(row.ref) ? [{ videoId: row.ref.slice(9), facebookVideoId: row.facebookVideoId }] : []) } : {})
+    ...(publisher ? { publishedVideos: async () => (await publisher.kcfAdVideos()).flatMap((row) => /^cf-video:[0-9a-f-]{36}(:[0-9a-f-]{36})?$/.test(row.ref) ? [{ videoId: row.ref.slice(9, 45), facebookVideoId: row.facebookVideoId }] : []) } : {})
   });
   const ffmpegPath = env.FFMPEG_PATH ?? "ffmpeg";
   const videoStills = async (video: { outputAssetId?: string; durationMs?: number }) => {

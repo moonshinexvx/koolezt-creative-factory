@@ -196,7 +196,15 @@ export function buildServer(runtime: Runtime = createRuntime()) {
     if (asset.storageProvider !== "s3" || !runtime.durableMediaStore) throw new DomainError("VIDEO_NOT_IN_S3", "Only videos saved in S3 can be sent to Publisher. Make the video again.");
     // Publisher copies the video on its next worker round; six hours leaves room for a busy server.
     const reference = await runtime.durableMediaStore.getDownloadReference(asset.id, { ttlSeconds: 6 * 3600 });
-    const sent = await publisher().send({ ref: `cf-video:${video.id}`, title: video.plan.title.slice(0, 300), caption: input.caption, ...(input.headline ? { headline: input.headline } : {}), ...(input.linkUrl ? { linkUrl: input.linkUrl } : {}), videoUrl: reference.url, accountIds: input.accountIds });
+    const sendAs = (ref: string) => publisher().send({ ref, title: video.plan.title.slice(0, 300), caption: input.caption, ...(input.headline ? { headline: input.headline } : {}), ...(input.linkUrl ? { linkUrl: input.linkUrl } : {}), videoUrl: reference.url, accountIds: input.accountIds });
+    // A remade video is a new file: when Publisher already approved the earlier version, it goes as a new post of its own
+    // (ref with the file id), which keeps the old ad untouched. Sending the same remake again updates that post until approved.
+    let sent;
+    try { sent = await sendAs(`cf-video:${video.id}`); }
+    catch (error) {
+      if (!(error instanceof DomainError) || error.code !== "PUBLISHER_ALREADY_APPROVED") throw error;
+      sent = await sendAs(`cf-video:${video.id}:${video.outputAssetId}`);
+    }
     request.log.info({ videoId: video.id, publisherPostId: sent.id, accounts: input.accountIds.length }, "video sent to Publisher");
     return sent;
   });
